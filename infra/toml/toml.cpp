@@ -1176,7 +1176,7 @@ Maybe<TreeSchemaTable*> parse_toml_blob(Range<char8> blob, Range<char8> filepath
 	parser.end = blob.end();
 	parser.line_begin = blob.begin();
 	parser.line = 1;
-	parser.ts_alloc = ts_allocator_create(TOML_HEAP_RESERVE, TOML_HEAP_COMMIT_INCREMENT);
+	parser.ts_alloc = *inout_alloc;
 	parser.filepath = filepath;
 	parser.error_sink = error_sink;
 
