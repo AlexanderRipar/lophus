@@ -135,6 +135,95 @@ struct Lexeme
 	Lexeme(Token token) noexcept : token{ token } {}
 };
 
+enum class LexerTokenKind : u8 {
+	Number, // 0.........
+	Ident_or_keyword, // (a-zA-Z) (a-zA-Z0-9_)+
+	Builtin_or_wildcard,              // '_' ( 'a' - 'z' | 'A' - 'Z' | '0' - '9' | '_' )+    --- Only if is_std == true
+
+	OpMemberOrRef,        // .
+	DoubleDot,            // ..
+	ArrayInitializer,     // .[
+	CompositeInitializer, // .{
+	BracketR,             // ]
+	BracketL,             // [
+	CurlyR,               // }
+	CurlyL,               // {
+	ParenR,               // )
+	ParenL,               // (
+	//KwdEval,              // eval
+	//KwdTry,               // try
+	//KwdDefer,             // defer
+	//KwdDistinct,          // distinct
+	UOpNot,               // ~
+	UOpLogNot,            // !
+	TypOptPtr,            // ?
+	TypVar,               // ...
+	TypTailArray,         // [...]
+	TypMultiPtr,          // [*]
+	TypOptMultiPtr,       // [?]
+	TypSlice,             // []
+	OpMulOrTypPtr,        // *
+	OpSub,                // -
+	OpAdd,                // +
+	OpDiv,                // /
+	OpAddTC,              // +:
+	OpSubTC,              // -:
+	OpMulTC,              // *:
+	OpMod,                // %
+	UOpAddr,              // .&
+	UOpDeref,             // .*
+	OpAnd,                // &
+	OpOr,                 // |
+	OpXor,                // ^
+	OpShl,                // <<
+	OpShr,                // >>
+	OpLogAnd,             // &&
+	OpLogOr,              // ||
+	OpLt,                 // <
+	OpGt,                 // >
+	OpLe,                 // <=
+	OpGe,                 // >=
+	OpNe,                 // !=
+	OpEq,                 // ==
+	OpSet,                // =
+	OpSetAdd,             // +=
+	OpSetSub,             // -=
+	OpSetMul,             // *=
+	OpSetDiv,             // /=
+	OpSetAddTC,           // +:=
+	OpSetSubTC,           // -:=
+	OpSetMulTC,           // *:=
+	OpSetMod,             // %=
+	OpSetAnd,             // &=
+	OpSetOr,              // |=
+	OpSetXor,             // ^=
+	OpSetShl,             // <<=
+	OpSetShr,             // >>=
+	Colon,                // :
+	Comma,                // ,
+	ThinArrowL,           // <-
+	ThinArrowR,           // ->
+	WideArrowR,           // =>
+	Pragma,               // #
+	//LitInteger,           // ( '0' - '9' )+
+	//LitFloat,             // ( '0' - '9' )+ '.' ( '0' - '9' )+
+	LitChar,              // '\'' .* '\''
+	LitString,            // '"' .* '"'
+	//Ident,                // ( 'a' - 'z' | 'A' - 'Z' ) ( 'a' - 'z' | 'A' - 'Z' | '0' - '9' | '_' )*
+	//Builtin,              // '_' ( 'a' - 'z' | 'A' - 'Z' | '0' - '9' | '_' )+    --- Only if is_std == true
+	//Wildcard,             // _
+	END_OF_SOURCE,
+};
+
+struct LexerToken {
+	u32 start;
+	u16 size;
+
+	Token token;
+};
+
+static_assert(sizeof(LexerToken) == 8);
+
 #ifdef COMPILER_MSVC
 	#pragma warning(push)
 	#pragma warning(disable : 4324) // structure was padded due to alignment specifier
@@ -147,7 +236,11 @@ struct Parser
 
 	const char8* end;
 
-	Lexeme peek;
+	// ReservedVec<LexerToken> tokens;
+
+	ReservedVec<Lexeme> tokens;
+
+	u32 current_token;
 
 	u32 source_id_base;
 

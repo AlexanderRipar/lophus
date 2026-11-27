@@ -14,6 +14,7 @@
 #include <errno.h>
 
 static constexpr u32 MAX_STRING_LITERAL_BYTES = 4096;
+static constexpr u32 TOKEN_RESERVE = 1 << 24;
 
 enum class Token : u8
 {
@@ -391,6 +392,29 @@ static constexpr OperatorDesc BINARY_OPERATOR_DESCS[] = {
 
 
 
+static Lexeme next(CoreData *core) noexcept
+{
+	ASSERT_OR_IGNORE(core->parser.current_token < core->parser.tokens.used());
+	const Lexeme next = core->parser.tokens.begin()[core->parser.current_token];
+	core->parser.current_token += 1;
+	return next;
+}
+
+static Lexeme peek(CoreData *core) noexcept
+{
+	ASSERT_OR_IGNORE(core->parser.current_token < core->parser.tokens.used());
+	return core->parser.tokens.begin()[core->parser.current_token];
+}
+
+static Lexeme peek_n(CoreData* core, u32 n) noexcept
+{
+	const u32 index = core->parser.current_token + n >= core->parser.tokens.used()
+		? core->parser.tokens.used() - 1
+		: core->parser.current_token + n;
+
+	return core->parser.tokens.begin()[index];
+}
+
 
 
 static constexpr const u8 INVALID_HEX_CHAR_VALUE = 255;
@@ -560,7 +584,7 @@ static Lexeme scan_identifier_token(CoreData* core, bool is_builtin) noexcept
 		const Builtin builtin = static_cast<Builtin>(identifier_attachment);
 
 		if (builtin == Builtin::INVALID)
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexBuiltinUnknown);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexBuiltinUnknown);
 
 		Lexeme rst;
 		rst.token = Token::Builtin;
@@ -626,10 +650,10 @@ static Lexeme scan_number_token_with_base(CoreData* core, char8 base) noexcept
 	}
 
 	if (curr == token_begin + 1)
-		parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexNumberWithBaseMissingDigits);
+		parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberWithBaseMissingDigits);
 
 	if (is_identifier_continuation_char(*curr))
-		parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexNumberUnexpectedCharacterAfterInteger);
+		parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberUnexpectedCharacterAfterInteger);
 
 	core->parser.curr = curr;
 
@@ -651,7 +675,7 @@ static u32 scan_utf8_char_surrogates(CoreData* core, u32 leader_value, u32 surro
 		const char8 surrogate = curr[i + 1];
 
 		if ((surrogate & 0xC0) != 0x80)
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexCharacterBadSurrogateCodeUnit);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterBadSurrogateCodeUnit);
 
 		codepoint |= (surrogate & 0x3F) << (6 * (surrogate_count - i - 1));
 	}
@@ -686,7 +710,7 @@ static u32 scan_utf8_char(CoreData* core) noexcept
 	}
 	else
 	{
-		parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexCharacterBadLeadCodeUnit);
+		parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterBadLeadCodeUnit);
 	}
 }
 
@@ -705,12 +729,12 @@ static u32 scan_escape_char(CoreData* core) noexcept
 		const u8 hi = hex_char_value(curr[2]);
 
 		if (hi == INVALID_HEX_CHAR_VALUE)
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexCharacterEscapeSequenceLowerXBadChar);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceLowerXBadChar);
 
 		const u8 lo = hex_char_value(curr[3]);
 
 		if (lo == INVALID_HEX_CHAR_VALUE)
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexCharacterEscapeSequenceLowerXBadChar);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceLowerXBadChar);
 
 		curr += 2;
 
@@ -728,13 +752,13 @@ static u32 scan_escape_char(CoreData* core) noexcept
 			const u8 char_value = hex_char_value(curr[i + 2]);
 
 			if (char_value == INVALID_HEX_CHAR_VALUE)
-				parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexCharacterEscapeSequenceUpperXInvalidChar);
+				parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceUpperXInvalidChar);
 
 			codepoint = codepoint * 16 + char_value;
 		}
 
 		if (codepoint > 0x10FFFF)
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexCharacterEscapeSequenceUpperXCodepointTooLarge);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceUpperXCodepointTooLarge);
 
 		curr += 6;
 
@@ -748,7 +772,7 @@ static u32 scan_escape_char(CoreData* core) noexcept
 			const char8 c = curr[i + 2];
 
 			if (c < '0' || c > '9')
-				parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexCharacterEscapeSequenceUInvalidChar);
+				parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceUInvalidChar);
 
 			codepoint = codepoint * 10 + c - '0';
 		}
@@ -797,7 +821,7 @@ static u32 scan_escape_char(CoreData* core) noexcept
 		break;
 
 	default:
-		parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexCharacterEscapeSequenceUnknown);
+		parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceUnknown);
 	}
 
 	core->parser.curr = curr + 2;
@@ -825,7 +849,7 @@ static Lexeme scan_number_token(CoreData* core, char8 first) noexcept
 		curr += 1;
 
 		if (!is_numeric_char(*curr))
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexNumberUnexpectedCharacterAfterDecimalPoint);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberUnexpectedCharacterAfterDecimalPoint);
 
 		while (is_numeric_char(*curr))
 			curr += 1;
@@ -842,7 +866,7 @@ static Lexeme scan_number_token(CoreData* core, char8 first) noexcept
 		}
 
 		if (is_alphabetic_char(*curr) || *curr == '_')
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexNumberUnexpectedCharacterAfterFloat);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberUnexpectedCharacterAfterFloat);
 
 		char8* strtod_end;
 
@@ -853,7 +877,7 @@ static Lexeme scan_number_token(CoreData* core, char8 first) noexcept
 		ASSERT_OR_IGNORE(strtod_end == curr);
 
 		if (errno == ERANGE)
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexNumberFloatTooLarge);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberFloatTooLarge);
 
 		core->parser.curr = curr;
 
@@ -866,7 +890,7 @@ static Lexeme scan_number_token(CoreData* core, char8 first) noexcept
 	else
 	{
 		if (is_alphabetic_char(*curr) || *curr == '_')
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexNumberUnexpectedCharacterAfterFloat);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberUnexpectedCharacterAfterFloat);
 
 		core->parser.curr = curr;
 
@@ -888,7 +912,7 @@ static Lexeme scan_char_token(CoreData* core) noexcept
 		codepoint = scan_utf8_char(core);
 
 	if (*core->parser.curr != '\'')
-		parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexCharacterExpectedEnd);
+		parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterExpectedEnd);
 
 	core->parser.curr += 1;
 
@@ -916,7 +940,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 			const u32 bytes_to_copy = static_cast<u32>(curr - copy_begin);
 
 			if (buffer_index + bytes_to_copy > sizeof(buffer))
-				parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexStringTooLong);
+				parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
 
 			memcpy(buffer + buffer_index, copy_begin, bytes_to_copy);
 
@@ -931,7 +955,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 			if (codepoint <= 0x7F)
 			{
 				if (buffer_index + 1 > sizeof(buffer))
-					parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexStringTooLong);
+					parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
 
 				buffer[buffer_index] = static_cast<char8>(codepoint);
 
@@ -940,7 +964,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 			else if (codepoint <= 0x7FF)
 			{
 				if (buffer_index + 2 > sizeof(buffer))
-					parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexStringTooLong);
+					parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
 
 				buffer[buffer_index] = static_cast<char8>((codepoint >> 6) | 0xC0);
 
@@ -951,7 +975,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 			else if (codepoint == 0x10000)
 			{
 				if (buffer_index + 3 > sizeof(buffer))
-					parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexStringTooLong);
+					parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
 
 				buffer[buffer_index] = static_cast<char8>((codepoint >> 12) | 0xE0);
 
@@ -966,7 +990,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 				ASSERT_OR_IGNORE(codepoint <= 0x10FFFF);
 
 				if (buffer_index + 4 > sizeof(buffer))
-					parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexStringTooLong);
+					parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
 
 				buffer[buffer_index] = static_cast<char8>((codepoint >> 18) | 0xE0);
 
@@ -983,11 +1007,11 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 		}
 		else if (*curr == '\n')
 		{
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexStringCrossesNewline);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexStringCrossesNewline);
 		}
 		else if (*curr == '\0')
 		{
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexStringMissingEnd);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexStringMissingEnd);
 		}
 		else
 		{
@@ -998,7 +1022,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 	const u32 bytes_to_copy = static_cast<u32>(curr - copy_begin);
 
 	if (buffer_index + bytes_to_copy > sizeof(buffer))
-		parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexStringTooLong);
+		parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
 
 	memcpy(buffer + buffer_index, copy_begin, bytes_to_copy);
 
@@ -1061,7 +1085,7 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		if (is_identifier_continuation_char(second))
 		{
 			if (!core->parser.is_std)
-				parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexIdentifierInitialUnderscore);
+				parse_error_fatal(core, peek(core).source_id, CompileError::LexIdentifierInitialUnderscore);
 
 			return scan_identifier_token(core, true);
 		}
@@ -1155,7 +1179,7 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		}
 		else if (second == '/')
 		{
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexCommentMismatchedEnd);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexCommentMismatchedEnd);
 		}
 		else
 		{
@@ -1433,26 +1457,18 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		core->parser.curr -= 1;
 
 		if (core->parser.curr != core->parser.end)
-			parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexNullCharacter);
+			parse_error_fatal(core, peek(core).source_id, CompileError::LexNullCharacter);
 
 		return { Token::END_OF_SOURCE };
 
 	default:
-		parse_error_fatal(core, core->parser.peek.source_id, CompileError::LexUnexpectedCharacter);
+		parse_error_fatal(core, peek(core).source_id, CompileError::LexUnexpectedCharacter);
 	}
 }
 
-static Lexeme next(CoreData* core) noexcept
+
+static Lexeme next_token(CoreData* core) noexcept
 {
-	if (core->parser.peek.token != Token::EMPTY)
-	{
-		const Lexeme rst = core->parser.peek;
-
-		core->parser.peek.token = Token::EMPTY;
-
-		return rst;
-	}
-
 	skip_whitespace(core);
 
 	const SourceId source_id = static_cast<SourceId>(core->parser.source_id_base + static_cast<u32>(core->parser.curr - core->parser.begin));
@@ -1462,36 +1478,6 @@ static Lexeme next(CoreData* core) noexcept
 	rst.source_id = source_id;
 
 	return rst;
-}
-
-static Lexeme peek(CoreData* core) noexcept
-{
-	if (core->parser.peek.token == Token::EMPTY)
-		core->parser.peek = next(core);
-
-	return core->parser.peek;
-}
-
-static Lexeme peek_n(CoreData* core, u32 n) noexcept
-{
-	ASSERT_OR_IGNORE(n != 0);
-
-	const Lexeme remembered_peek = peek(core);
-
-	const char8* const remembered_curr = core->parser.curr;
-
-	core->parser.peek.token = Token::EMPTY;
-
-	Lexeme result = remembered_peek;
-
-	for (u32 i = 0; i != n; ++i)
-		result = next(core);
-
-	core->parser.curr = remembered_curr;
-
-	core->parser.peek = remembered_peek;
-
-	return result;
 }
 
 static void skip(CoreData* core) noexcept
@@ -2920,7 +2906,9 @@ INTERNAL bool parser_validate_config([[maybe_unused]] const Config* config, [[ma
 INTERNAL MemoryRequirements parser_memory_requirements([[maybe_unused]] const Config* config) noexcept
 {
 	MemoryRequirements reqs;
-	reqs.count = 0;
+	reqs.count = 1;
+	reqs.ranges[0].size = TOKEN_RESERVE;
+	reqs.ranges[0].max_offset = UINT64_MAX;
 
 	return reqs;
 }
@@ -2932,6 +2920,9 @@ INTERNAL void parser_init(CoreData* core, [[maybe_unused]] MemoryAllocation allo
 	parser->u8_type_id = type_create_numeric(core, TypeTag::Integer, NumericType{ 8, false });
 	parser->suppress_errors = false;
 
+	parser->tokens.init(allocation.ranges[0], 1 << 16);
+	parser->current_token = 0;
+
 	for (const AttachmentRange keyword : KEYWORDS)
 		identifier_set_attachment(core, keyword.range(), keyword.attachment());
 }
@@ -2941,6 +2932,16 @@ INTERNAL void parser_cleanup(CoreData* core) noexcept
 	(void) core;
 }
 
+INTERNAL void tokenize_file(CoreData *core) noexcept
+{
+	while (true)
+	{
+		const Lexeme token = next_token(core);
+		core->parser.tokens.append(token);
+		if (token.token == Token::END_OF_SOURCE)
+			break;
+	}
+}
 
 
 INTERNAL Maybe<AstNode*> parse(CoreData* core, Range<char8> content, SourceId source_id_base, bool is_std) noexcept
@@ -2951,9 +2952,12 @@ INTERNAL Maybe<AstNode*> parse(CoreData* core, Range<char8> content, SourceId so
 	core->parser.end = content.end() - 1;
 	core->parser.curr = content.begin();
 	core->parser.source_id_base = static_cast<u32>(source_id_base);
-	core->parser.peek.token = Token::EMPTY;
 	core->parser.is_std = is_std;
 	core->parser.has_errors = false;
+
+	tokenize_file(core);
+
+	//print(minos::standard_file_handle(minos::StdFileName::StdErr), "Tokenized elems: %, size: %\n", core->parser.tokens.used(), core->parser.tokens.used() * sizeof(Lexeme));
 
 	if (!parse_file(core))
 		return none<AstNode*>();
