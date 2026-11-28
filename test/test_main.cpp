@@ -575,7 +575,7 @@ static void handle_divergent_invocations(const InvocationInfo* invocation) noexc
 
 s32 main(s32 argc, const char8** argv) noexcept
 {
-	if (minos::mem_reserve(65536) == nullptr)
+	if (minos::automem_reserve(65536, 0, minos::Access::Read | minos::Access::Write) == nullptr)
 		panic("mem_reserve is broken :(\n");
 
 	const u64 start = minos::exact_timestamp();

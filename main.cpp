@@ -6,15 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 
-s32 main(s32 argc, const char8** argv)
+static s32 run_main(s32 argc, const char8** argv) noexcept
 {
-	if (argc == 0)
-	{
-		print(minos::standard_file_handle(minos::StdFileName::StdErr), "No arguments provided (not even invocation)\n");
-
-		return EXIT_FAILURE;
-	}
-	else if (argc == 2 && strcmp(argv[1], "-help") == 0)
+	if (argc == 2 && strcmp(argv[1], "-help") == 0)
 	{
 		print_config_help(minos::standard_file_handle(minos::StdFileName::StdOut));
 
@@ -52,8 +46,21 @@ s32 main(s32 argc, const char8** argv)
 	}
 	else
 	{
-		print(minos::standard_file_handle(minos::StdFileName::StdErr), "Usage: % ( -help | -config <filepath> )\n", argv[0]);
+		const char8* const program_name = argc == 0 ? "lophus" : argv[0];
+
+		print(minos::standard_file_handle(minos::StdFileName::StdErr), "Usage: % ( -help | -config <filepath> )\n", program_name);
 
 		return EXIT_FAILURE;
 	}
+}
+
+s32 main(s32 argc, const char8** argv)
+{
+	minos::init();
+
+	const s32 exit_code = run_main(argc, argv);
+
+	minos::deinit();
+
+	return exit_code;
 }

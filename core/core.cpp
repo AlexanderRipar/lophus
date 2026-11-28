@@ -246,7 +246,7 @@ static CoreMemoryLayout check_config(const Config* config) noexcept
 
 	const u64 page_mask = minos::page_bytes() - 1;
 
-	u64 total_allocation_size = sizeof(CoreData);
+	u64 total_allocation_size = sizeof(CoreData) + page_mask + 1;
 
 	for (const MemoryRangeRequirement* req : id_requirements)
 	{
@@ -269,11 +269,6 @@ static CoreMemoryLayout check_config(const Config* config) noexcept
 
 static void init_core_data(CoreData* core, const Config* config, const CoreMemoryLayout* memory_layout) noexcept
 {
-	const u64 page_mask = minos::page_bytes() - 1;
-
-	if (!minos::mem_commit(core, (sizeof(CoreData) + page_mask) & ~page_mask))
-		panic("Failed to commit memory for `CoreData` (0x%[|X]).\n", minos::last_error());
-
 	core->config = config;
 	core->memory_layout = *memory_layout;
 
@@ -302,7 +297,7 @@ CoreData* create_core_data(const Config* config) noexcept
 {
 	const CoreMemoryLayout memory_layout = check_config(config);
 
-	void* const memory = minos::mem_reserve(memory_layout.allocation_size);
+	void* const memory = minos::automem_reserve(memory_layout.allocation_size, sizeof(CoreData), minos::Access::Read | minos::Access::Write);
 
 	if (memory == nullptr)
 		panic("Failed to reserve memory for `CoreData` (0x%[|X]).\n", minos::last_error());
@@ -318,7 +313,7 @@ void release_core_data(CoreData* core) noexcept
 {
 	cleanup_core_data(core);
 
-	minos::mem_unreserve(core, core->memory_layout.allocation_size);
+	minos::mem_release(core, core->memory_layout.allocation_size);
 }
 
 void reset_core_data(CoreData* core) noexcept
@@ -329,7 +324,7 @@ void reset_core_data(CoreData* core) noexcept
 
 	cleanup_core_data(core);
 
-	minos::mem_decommit(core, memory_layout.allocation_size);
+	minos::mem_reset(core, memory_layout.allocation_size);
 
 	init_core_data(core, config, &memory_layout);
 }
@@ -500,7 +495,7 @@ static bool run_single_compilation(CoreData* core, bool main_is_std) noexcept
 
 	// If we are only parsing, skip the prelude import. It isn't required and
 	// kind of skews the measurement.
-	if (mode != CompileMode::Parse)
+	if (mode != CompileMode::Parse && mode != CompileMode::Read)
 	{
 		if (!import_file_or_prelude(core, core->config->std.prelude.filepath, true, true, mode))
 			return false;
@@ -531,13 +526,30 @@ bool run_compilation(CoreData* core, bool main_is_std) noexcept
 
 	u64 processed_bytes = 0;
 
+	minos::AccessViolationContHandle access_violation_cont_handle;
+
+	void* const faulting_address = minos::mem_set_access_violation_cont(core, core->memory_layout.allocation_size, &access_violation_cont_handle);
+
+	if (faulting_address != nullptr)
+	{
+		minos::mem_remove_access_violation_cont(access_violation_cont_handle);
+
+		print(minos::standard_file_handle(minos::StdFileName::StdErr), "Exceeded allocated memory pool at core+0x%[|X].\n", static_cast<byte*>(faulting_address) - reinterpret_cast<byte*>(core), reinterpret_cast<u64>(faulting_address));
+
+		return false;
+	}
+
 	do
 	{
 		if (i != 0)
 			reset_core_data(core);
 
 		if (!run_single_compilation(core, main_is_std))
+		{
+			minos::mem_remove_access_violation_cont(access_violation_cont_handle);
+
 			return false;
+		}
 
 		// This is very much *not* clean, but it does the job: The `SourceId`
 		// is just continuous byte index into all of the read source files,
@@ -583,6 +595,8 @@ bool run_compilation(CoreData* core, bool main_is_std) noexcept
 
 		print(minos::standard_file_handle(minos::StdFileName::StdErr), "Processed % bytes over % iterations in % milliseconds (%.%[>03] MiB/s)\n", processed_bytes, i, elapsed_ms, mib_per_s, extra_kib_per_s);
 	}
+
+	minos::mem_remove_access_violation_cont(access_violation_cont_handle);
 
 	return true;
 }

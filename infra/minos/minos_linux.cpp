@@ -761,9 +761,206 @@ static bool m_io_uring_write(minos::FileHandle handle, minos::Overlapped* overla
 	}
 }
 
+static constexpr u64 MINOS_AUTO_MEMORY_MAX_GUARDS = 4;
+
+struct AutoMemoryGuardContext
+{
+	u64 rip;
+
+	u64 rbx;
+
+	u64 rsp;
+
+	u64 rbp;
+
+	u64 r12;
+
+	u64 r13;
+
+	u64 r14;
+
+	u64 r15;
+};
+
+struct AutoMemoryGuardRegion
+{
+	void* begin;
+
+	u64 size : 56;
+
+	u64 context_index : 8;
+};
+
+struct AutoMemoryInfo
+{
+	Mutex mutex;
+
+	u32 guard_used;
+
+	struct sigaction prev_sigsegv_action;
+
+	AutoMemoryGuardRegion guard_regions[MINOS_AUTO_MEMORY_MAX_GUARDS];
+
+	AutoMemoryGuardContext guard_contexts[MINOS_AUTO_MEMORY_MAX_GUARDS];
+};
+
+AutoMemoryInfo g_auto_memory;
+
+extern "C"
+{
+	AutoMemoryGuardContext* minos_auto_memory_set_access_violation_cont_pre_helper(void* begin, u64 size, minos::AccessViolationContHandle* out)
+	{
+		// Align begin and end to page boundaries - begin down, end (begin + size)
+		// up.
+
+		const u64 page_mask = minos::page_bytes() - 1;
+
+		void* const end = reinterpret_cast<void*>((reinterpret_cast<u64>(begin) + size + page_mask) & ~page_mask);
+
+		begin = reinterpret_cast<void*>(reinterpret_cast<u64>(begin) & ~page_mask);
+
+		ASSERT_OR_IGNORE(begin != nullptr);
+
+		AutoMemoryInfo* const auto_memory = &g_auto_memory;
+
+		auto_memory->mutex.acquire();
+
+		const u32 region_index = auto_memory->guard_used;
+
+		if (region_index == MINOS_AUTO_MEMORY_MAX_GUARDS)
+			panic("Tried installing more than the supported maximum of % access violation continuation handlers.\n", MINOS_AUTO_MEMORY_MAX_GUARDS);
+
+		auto_memory->guard_used = region_index + 1;
+
+		s64 context_index = -1;
+
+		for (u32 i = 0; i != MINOS_AUTO_MEMORY_MAX_GUARDS; ++i)
+		{
+			if (auto_memory->guard_contexts[i].rip == 0)
+			{
+				context_index = i;
+
+				break;
+			}
+		}
+
+		ASSERT_OR_IGNORE(context_index >= 0);
+
+		*out = static_cast<minos::AccessViolationContHandle>(context_index + 1);
+
+		AutoMemoryGuardRegion* const region = auto_memory->guard_regions + region_index;
+
+		static_assert(MINOS_AUTO_MEMORY_MAX_GUARDS <= UINT8_MAX);
+
+		region->begin = begin;
+		region->size = static_cast<byte*>(end) - static_cast<byte*>(begin);
+		region->context_index = static_cast<u8>(context_index);
+
+		AutoMemoryGuardContext* const context = auto_memory->guard_contexts + context_index;
+
+		// Return while still holding g_auto_memory.mutex. This gets released
+		// by the asm caller after doing some shenanigans.
+		return context;
+	}
+
+	void minos_auto_memory_set_access_violation_cont_post_helper()
+	{
+		AutoMemoryInfo* const auto_memory = &g_auto_memory;
+
+		auto_memory->mutex.release();
+	}
+}
+
+static void auto_memory_sigaction(int signal, siginfo_t* info, void* raw_ucontext) noexcept
+{
+	ASSERT_OR_IGNORE(signal == SIGSEGV);
+
+	void* const faulting_address = info->si_addr;
+
+	AutoMemoryInfo* const auto_memory = &g_auto_memory;
+
+	auto_memory->mutex.acquire();
+
+	const s64 guard_used = static_cast<s64>(auto_memory->guard_used);
+
+	s64 region_index = -1;
+
+	for (s64 i = guard_used - 1; i >= 0; --i)
+	{
+		void* const region_begin = auto_memory->guard_regions[i].begin;
+		void* const region_end = static_cast<byte*>(region_begin) + auto_memory->guard_regions[i].size;
+
+		if (region_begin <= faulting_address && region_end > faulting_address)
+		{
+			region_index = i;
+
+			break;
+		}
+	}
+
+	if (region_index < 0)
+	{
+		auto_memory->mutex.release();
+
+		if ((auto_memory->prev_sigsegv_action.sa_flags & SA_SIGINFO) != 0)
+		{
+			if (auto_memory->prev_sigsegv_action.sa_sigaction != nullptr)
+				auto_memory->prev_sigsegv_action.sa_sigaction(signal, info, raw_ucontext);
+		}
+		else
+		{
+			if (auto_memory->prev_sigsegv_action.sa_handler != nullptr)
+				auto_memory->prev_sigsegv_action.sa_handler(signal);
+		}
+
+		// This is just a backup in case the previous signal handler didn't
+		// exit the process.
+		panic("Access violation at address 0x%[|X].\n", reinterpret_cast<u64>(faulting_address));
+	}
+
+	ASSERT_OR_IGNORE(region_index < guard_used);
+
+	const u64 context_index = auto_memory->guard_regions[region_index].context_index;
+
+	ASSERT_OR_IGNORE(context_index < MINOS_AUTO_MEMORY_MAX_GUARDS);
+
+	const AutoMemoryGuardContext* const src = auto_memory->guard_contexts + context_index;
+
+	ASSERT_OR_IGNORE(src->rip != 0);
+
+	ucontext_t* const ucontext = static_cast<ucontext_t*>(raw_ucontext);
+
+	mcontext_t* const dst = &ucontext->uc_mcontext;
+
+	// Set instruction pointer to return address of continuation.
+	dst->gregs[REG_RIP] = src->rip;
+
+	// Set the faulting address in the return value register `rdi`.
+	dst->gregs[REG_RAX] = reinterpret_cast<s64>(faulting_address);
+
+	// Restore non-volatile registers to what they were when the continuation
+	// was installed.
+	dst->gregs[REG_RBX] = src->rbx;
+	dst->gregs[REG_RSP] = src->rsp;
+	dst->gregs[REG_RBP] = src->rbp;
+	dst->gregs[REG_R12] = src->r12;
+	dst->gregs[REG_R13] = src->r13;
+	dst->gregs[REG_R14] = src->r14;
+	dst->gregs[REG_R15] = src->r15;
+
+	auto_memory->mutex.release();
+}
+
 void minos::init() noexcept
 {
 	g_io_urings.freelist.init(g_io_urings.rings, array_count(g_io_urings.rings));
+
+	struct sigaction action{};
+	action.sa_sigaction = &auto_memory_sigaction;
+	action.sa_flags = SA_SIGINFO; // Use sa_sigaction instead of sa_handler.
+
+	if (sigaction(SIGSEGV, &action, &g_auto_memory.prev_sigsegv_action) != 0)
+		panic("siaction failed while trying to install auto-memory guard handler (0x%[|X] - %).\n", last_error(), strerror(last_error()));
 }
 
 void minos::deinit() noexcept
@@ -776,41 +973,134 @@ u32 minos::last_error() noexcept
 	return errno;
 }
 
-void* minos::mem_reserve(u64 bytes) noexcept
+static s32 auto_memory_native_access(minos::Access access) noexcept
 {
-	void* const ptr = mmap(nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (access == minos::Access::None)
+		return PROT_NONE;
 
-	return ptr == MAP_FAILED ? nullptr : ptr;
+	s32 native_access = 0;
+
+	if ((access & minos::Access::Read) != minos::Access::None)
+		native_access |= PROT_READ;
+
+	if ((access & minos::Access::Write) != minos::Access::None)
+		native_access |= PROT_WRITE;
+	if ((access & minos::Access::Execute) != minos::Access::None)
+		native_access |= PROT_EXEC;
+
+	return native_access;
 }
 
-bool minos::mem_commit(void* ptr, u64 bytes) noexcept
+void* minos::automem_reserve(u64 size, [[maybe_unused]] u64 initial_commit_size, Access access) noexcept
 {
-	const u64 page_mask = ~static_cast<u64>(page_bytes() - 1);
+	const u64 page_size = page_bytes();
 
-	void* const aligned_ptr = reinterpret_cast<void*>(reinterpret_cast<u64>(ptr) & page_mask);
+	const u64 aligned_size = (size + page_size - 1) & ~(page_size - 1);
 
-	const u64 extra_bytes = static_cast<byte*>(ptr) - static_cast<byte*>(aligned_ptr);
+	const s32 native_access = auto_memory_native_access(access);
 
-	return mprotect(aligned_ptr, bytes + extra_bytes, PROT_READ | PROT_WRITE) == 0;
+	void* const ptr = mmap(nullptr, aligned_size + page_size, native_access, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	if (ptr == MAP_FAILED)
+		return nullptr;
+
+	if (mprotect(static_cast<byte*>(ptr) + aligned_size, page_size, PROT_NONE) != 0)
+		panic("mprotect(PROT_NONE) failed while trying to create an allocation guard page (0x%[|X] - %)\n", last_error(), strerror(last_error()));
+
+	return ptr;
 }
 
-void minos::mem_unreserve(void* ptr, u64 bytes) noexcept
+void minos::mem_release(void* ptr, u64 size) noexcept
 {
-	if (munmap(ptr, bytes) != 0)
-		panic("munmap failed (0x%[|X] - %)\n", last_error(), strerror(last_error()));
+	const u64 page_size = page_bytes();
+
+	if (munmap(ptr, size + page_size) != 0)
+		panic("`munmap` failed (0x%[|X]).\n", last_error());
 }
 
-void minos::mem_decommit(void* ptr, u64 bytes) noexcept
+// minos::mem_set_access_violation_cont is implemented in minos_linux_x64_guard.s
+
+void minos::mem_remove_access_violation_cont(AccessViolationContHandle handle) noexcept
 {
-	ASSERT_OR_IGNORE((reinterpret_cast<u64>(ptr) & (page_bytes() - 1)) == 0);
+	AutoMemoryInfo* const auto_memory = &g_auto_memory;
 
-	ASSERT_OR_IGNORE((bytes & (page_bytes() - 1)) == 0);
+	auto_memory->mutex.acquire();
 
-	if (madvise(ptr, bytes, MADV_DONTNEED))
+	const u32 removed_context_index = static_cast<u32>(handle) - 1;
+
+	ASSERT_OR_IGNORE(removed_context_index < MINOS_AUTO_MEMORY_MAX_GUARDS && auto_memory->guard_contexts[removed_context_index].rip != 0);
+
+	auto_memory->guard_contexts[removed_context_index].rip = 0;
+
+	const u32 used = auto_memory->guard_used;
+
+	s64 region_index = -1;
+
+	for (u32 i = 0; i != used; ++i)
+	{
+		if (auto_memory->guard_regions[i].context_index == removed_context_index)
+		{
+			region_index = static_cast<s64>(i);
+
+			break;
+		}
+	}
+
+	ASSERT_OR_IGNORE(region_index >= 0 && auto_memory->guard_regions[region_index].begin != nullptr);
+
+	auto_memory->guard_regions[region_index].begin = nullptr;
+
+	auto_memory->guard_used = region_index;
+
+	// Remove all guards that have been installed after the removed one. This
+	// is necessary in case we jumped over some during a continuation, in which
+	// case we obviously couldn't remove them normally.
+	for (u32 i = static_cast<u32>(region_index + 1); i != used; ++i)
+	{
+		const u32 context_index = auto_memory->guard_regions[i].context_index;
+
+		auto_memory->guard_contexts[context_index].rip = 0;
+
+		auto_memory->guard_regions[i].begin = nullptr;
+	}
+}
+
+void minos::mem_set_access(void* begin, u64 size, Access access) noexcept
+{
+	const u64 page_mask = page_bytes() - 1;
+
+	void* const aligned_begin = reinterpret_cast<void*>(reinterpret_cast<u64>(begin) & ~page_mask);
+
+	void* const aligned_end = reinterpret_cast<void*>((reinterpret_cast<u64>(begin) + size + page_mask) & ~page_mask);
+
+	const u64 aligned_size = static_cast<byte*>(aligned_end) - static_cast<byte*>(aligned_begin);
+
+	const s32 native_access = auto_memory_native_access(access);
+
+	if (mprotect(aligned_begin, aligned_size, native_access) != 0)
+		panic("mprotect failed (0x%[|X] - %)\n", last_error(), strerror(last_error()));
+}
+
+void minos::mem_reset(void* begin, u64 size) noexcept
+{
+	const u64 page_mask = page_bytes() - 1;
+
+	void* const aligned_begin = reinterpret_cast<void*>(reinterpret_cast<u64>(begin) & ~page_mask);
+
+	void* const aligned_end = reinterpret_cast<void*>((reinterpret_cast<u64>(begin) + size + page_mask) & ~page_mask);
+
+	const u64 aligned_size = static_cast<byte*>(aligned_end) - static_cast<byte*>(aligned_begin);
+
+	if (madvise(aligned_begin, aligned_size, MADV_DONTNEED))
 		panic("madvise(MADV_DONTNEED) failed (0x%[|X] - %)\n", last_error(), strerror(last_error()));
 
-	if (mprotect(ptr, bytes, PROT_NONE) != 0)
+	if (mprotect(aligned_begin, aligned_size, PROT_NONE) != 0)
 		panic("mprotect(PROT_NONE) failed (0x%[|X] - %)\n", last_error(), strerror(last_error()));
+}
+
+void minos::mem_prepare_os_write([[maybe_unused]] void* begin, [[maybe_unused]] u64 size) noexcept
+{
+	// No-Op.
 }
 
 u32 minos::page_bytes() noexcept

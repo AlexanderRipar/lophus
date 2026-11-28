@@ -13,6 +13,8 @@
 #include <csetjmp>
 #include <errno.h>
 
+static constexpr u32 TOKENS_RESERVE = 1 << 23;
+
 static constexpr u32 MAX_STRING_LITERAL_BYTES = 4096;
 
 enum class Token : u8
@@ -2920,7 +2922,9 @@ INTERNAL bool parser_validate_config([[maybe_unused]] const Config* config, [[ma
 INTERNAL MemoryRequirements parser_memory_requirements([[maybe_unused]] const Config* config) noexcept
 {
 	MemoryRequirements reqs;
-	reqs.count = 0;
+	reqs.count = 1;
+	reqs.ranges[0].size = TOKENS_RESERVE;
+	reqs.ranges[0].max_offset = UINT64_MAX; 
 
 	return reqs;
 }

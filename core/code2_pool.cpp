@@ -7,10 +7,8 @@
 
 
 static constexpr u64 CODES_RESERVE_SIZE = (1 << 26) - (1 << 16);
-static constexpr u64 CODES_COMMIT_INCREMENT_COUNT = 1 << 14;
 
 static constexpr u64 FIXUPS_RESERVE_SIZE = 1 << 22;
-static constexpr u64 FIXUPS_COMMIT_INCREMENT_COUNT = 1 << 8;
 
 
 
@@ -1578,9 +1576,9 @@ INTERNAL void code2_init(CoreData* core, MemoryAllocation allocation) noexcept
 
 	ASSERT_OR_IGNORE(allocation.ranges[1].count() == FIXUPS_RESERVE_SIZE);
 
-	core->code2.codes.init(allocation.ranges[0], CODES_COMMIT_INCREMENT_COUNT);
+	core->code2.codes.init(allocation.ranges[0]);
 
-	core->code2.fixups.init(allocation.ranges[1], FIXUPS_COMMIT_INCREMENT_COUNT);
+	core->code2.fixups.init(allocation.ranges[1]);
 }
 
 INTERNAL void code2_cleanup(CoreData* core) noexcept

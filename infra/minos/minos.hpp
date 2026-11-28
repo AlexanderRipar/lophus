@@ -16,6 +16,8 @@ namespace minos
 
 	using thread_proc = u32 (THREAD_PROC *) (void* param);
 
+	using automem_guard_proc = void (*) (void* address, void* user_data) noexcept;
+
 	static constexpr u32 MAX_PATH_CHARS = 32767;
 
 	namespace timeout
@@ -32,7 +34,7 @@ namespace minos
 	                                         | 0x0004  // FILE_ATTRIBUTE_SYSTEM
 	                                         | 0x0100; // FILE_ATTRIBUTE_TEMPORARY
 
-	enum class Access
+	enum class Access : u8
 	{
 		None    = 0x00,
 		Read    = 0x01,
@@ -218,6 +220,11 @@ namespace minos
 		StdErr,
 	};
 
+	enum class AccessViolationContHandle : u32
+	{
+		INVALID = 0,
+	};
+
 	static constexpr u32 CACHELINE_BYTES = 64;
 
 	void init() noexcept;
@@ -230,45 +237,19 @@ namespace minos
 	// intended for debugging.
 	[[nodiscard]] u32 last_error() noexcept;
 
-	// Reserves `bytes` bytes of memory, starting on an alignment of at least
-	// `minos::page_bytes` bytes.
-	// In case the operation succeeds, a non-null pointer to the start of the
-	// reserved address space is returned. In case the reservation could not be
-	// fulfilled, nullptr is returned.
-	// Memory thus reserved may not be directly accessed; Instead,
-	// `minos::mem_commit` must be used to make subranges of it available for
-	// reading and writing.
-	// The returned pointer, along with the exact number of bytes reserved must
-	// be freed by a call to `minos::mem_unreserve`.
-	// This function is explicitly intended for making *huge* reservations in
-	// the range from giga- to even terrabytes, as it does not initially use up
-	// any physical memory, instead only reserving virtual address space.
-	[[nodiscard]] void* mem_reserve(u64 bytes) noexcept;
+	void* automem_reserve(u64 size, u64 initial_commit_size, Access access) noexcept;
 
-	// Makes `bytes` bytes of previously reserved memory starting from `ptr`
-	// readable and writable.
-	// In case the operation succeeds, `true` is returned, otherwise `false`.
-	// The entire range from `ptr` to `ptr + bytes` must refer to memory
-	// previously obtained from `minos::mem_reserve`.
-	// Subsequent calls to `mem_commit` overlapping the committed range are
-	// explicitly supported, having no effect on the overlapping portions.
-	[[nodiscard]] bool mem_commit(void* ptr, u64 bytes) noexcept;
+	void mem_release(void* begin, u64 size) noexcept;
 
-	// Makes virtual address space previously reserved via `minos::mem_reserve`
-	// available again.
-	// `ptr` must exactly match the value returned from the call to
-	// `mem_reserve`, and `bytes` must be exactly equal to the number of
-	// reserved bytes.
-	// Any calls to `minos::mem_commit` on the reserved memory in question are
-	// also effectively decommitted as part of this call.
-	void mem_unreserve(void* ptr, u64 bytes) noexcept;
+	void* mem_set_access_violation_cont(void* begin, u64 size, AccessViolationContHandle* out) noexcept;
 
-	// Frees the physical memory allocated by a previous call to
-	// `minos::mem_commit` back to the OS. The underlying memory reservation
-	// however remains untouched.
-	// `ptr` must be aligned to `minos::page_bytes` bytes, and `bytes` must be
-	// a multiple thereof.
-	void mem_decommit(void* ptr, u64 bytes) noexcept;
+	void mem_remove_access_violation_cont(AccessViolationContHandle handle) noexcept;
+
+	void mem_set_access(void* begin, u64 size, Access access) noexcept;
+
+	void mem_reset(void* begin, u64 size) noexcept;
+
+	void mem_prepare_os_write(void* begin, u64 size) noexcept;
 
 	// Returns the number of bytes contained in a page of memory.
 	// This is guaranteed to be a power of two.

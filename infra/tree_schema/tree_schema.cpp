@@ -32,34 +32,14 @@ static s32 string_compare(Range<char8> a, Range<char8> b) noexcept
 
 
 
-static bool heap_ensure_commit(TreeSchemaAllocator* alloc, byte* new_curr) noexcept
-{
-	if (new_curr <= alloc->commit_end)
-		return true;
-
-	byte* const new_commit_end = reinterpret_cast<byte*>(reinterpret_cast<u64>(new_curr + alloc->commit_increment - 1) & ~static_cast<u64>(alloc->commit_increment - 1));
-
-	if (alloc->reserve_end < new_commit_end)
-		return false;
-
-	if (!minos::mem_commit(alloc->commit_end, new_commit_end - alloc->commit_end))
-		return false;
-
-	alloc->commit_end = new_commit_end;
-
-	return true;
-}
-
 static Maybe<void*> heap_alloc(TreeSchemaAllocator* alloc, u64 size) noexcept
 {
 	size = (size + 7) & ~static_cast<u64>(7);
 
 	byte* const new_curr = alloc->curr + size;
 
-	if (!heap_ensure_commit(alloc, new_curr))
+	if (new_curr > alloc->end)
 		return none<void*>();
-
-	ASSERT_OR_IGNORE(new_curr < alloc->commit_end);
 
 	void* const allocation = alloc->curr;
 
@@ -90,7 +70,7 @@ static Maybe<void*> heap_realloc(TreeSchemaAllocator* alloc, void* old_allocatio
 
 	byte* const new_curr = reinterpret_cast<byte*>((reinterpret_cast<u64>(old_allocation) + new_size - old_size + 7) & ~static_cast<u64>(7));
 
-	if (!heap_ensure_commit(alloc, new_curr))
+	if (new_curr > alloc->end)
 		return none<void*>();
 
 	alloc->curr = new_curr;
@@ -100,31 +80,23 @@ static Maybe<void*> heap_realloc(TreeSchemaAllocator* alloc, void* old_allocatio
 
 
 
-TreeSchemaAllocator ts_allocator_create(u32 reserve, u32 commit_increment) noexcept
+TreeSchemaAllocator ts_allocator_create(u32 reserve) noexcept
 {
 	ASSERT_OR_IGNORE(reserve != 0);
 
-	ASSERT_OR_IGNORE(commit_increment != 0);
-
-	reserve = next_pow2(reserve);
-
-	commit_increment = next_pow2(commit_increment);
-
-	byte* const memory = static_cast<byte*>(minos::mem_reserve(reserve));
+	byte* const memory = static_cast<byte*>(minos::automem_reserve(reserve, 1 << 16, minos::Access::Read | minos::Access::Write));
 
 	TreeSchemaAllocator rst{};
 	rst.curr = memory;
-	rst.commit_end = memory;
-	rst.reserve_end = memory + reserve;
-	rst.commit_increment = commit_increment;
-	rst.reserve = reserve;
+	rst.end = memory + reserve;
+	rst.begin = memory;
 
 	return rst;
 }
 
 void ts_allocator_release(TreeSchemaAllocator alloc) noexcept
 {
-	minos::mem_unreserve(alloc.reserve_end - alloc.reserve, alloc.reserve);
+	minos::mem_release(alloc.begin, alloc.end - alloc.begin);
 }
 
 

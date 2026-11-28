@@ -8,8 +8,8 @@
 #include "../range.hpp"
 #include "../minos/minos.hpp"
 
-// A stack of bytes reserved at initialization time via `minos::mem_reserve`
-// and then incrementally committed via `minos::mem_commit`.
+// A stack of bytes reserved at initialization time via
+// `minos::automem_reserve`.
 // Just like the program stack, a `ReservedByteStack` grows from higher
 // addresses to lower addresses. Thus, `base >= top`.
 // A `ReservedByteStack` may address at most 4 GB of memory, meaning indices
@@ -20,57 +20,27 @@ struct ReservedByteStack
 
 	byte* top;
 
-	byte* commit_top;
-
-	u32 reserve_size;
-
-	u32 commit_increment_size;
+	byte* reserve_top;
 };
 
 static inline void reserved_stack_ensure_space(ReservedByteStack* stack, u64 free_size) noexcept
 {
-	if (static_cast<u64>(stack->top - stack->commit_top) >= free_size)
-		return;
-
-	u64 extra_commit_size = stack->commit_increment_size;
-
-	while (extra_commit_size < free_size)
-		extra_commit_size += stack->commit_increment_size;
-
-	byte* const new_commit_top = stack->commit_top - extra_commit_size;
-
-	if (new_commit_top < stack->base - stack->reserve_size)
-		panic("Exhausted %u bytes of reserved memory for ReservedByteStack.\n", stack->reserve_size);
-
-	if (!minos::mem_commit(stack->commit_top, extra_commit_size))
-		panic("Failed to commit %u bytes for ReservedByteStack.\n", extra_commit_size);
-
-	stack->commit_top = new_commit_top;
+	if (stack->top - free_size > stack->reserve_top)
+		panic("Exhausted %u bytes of reserved memory for ReservedByteStack.\n", stack->base - stack->reserve_top);
 }
 
-static inline ReservedByteStack init_reserved_stack(MutRange<byte> reserved, u64 commit_increment_size) noexcept
+static inline ReservedByteStack init_reserved_stack(MutRange<byte> reserved) noexcept
 {
-	ASSERT_OR_IGNORE(commit_increment_size >= minos::page_bytes());
-
-	ASSERT_OR_IGNORE((commit_increment_size & (minos::page_bytes() - 1)) == 0);
-
-	ASSERT_OR_IGNORE(commit_increment_size <= UINT32_MAX);
-
 	ASSERT_OR_IGNORE((reserved.count() & static_cast<u64>(minos::page_bytes() - 1)) == 0);
 
 	ASSERT_OR_IGNORE(reserved.count() <= UINT32_MAX);
 
-	ASSERT_OR_IGNORE(reserved.count() >= commit_increment_size);
-
-	if (!minos::mem_commit(reserved.end() - commit_increment_size, commit_increment_size))
-		panic("Failed to commit %u bytes for ReservedByteStack.\n", commit_increment_size);
+	ASSERT_OR_IGNORE(reserved.count() >= static_cast<u64>(minos::page_bytes()) * 2);
 
 	ReservedByteStack stack;
 	stack.base = reserved.end();
 	stack.top = reserved.end();
-	stack.commit_top = reserved.end() - commit_increment_size;
-	stack.reserve_size = static_cast<u32>(reserved.count());
-	stack.commit_increment_size = static_cast<u32>(commit_increment_size);
+	stack.reserve_top = reserved.begin();
 
 	return stack;
 }
