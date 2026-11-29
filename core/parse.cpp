@@ -390,23 +390,115 @@ static constexpr OperatorDesc BINARY_OPERATOR_DESCS[] = {
 	{ AstTag::OpSetShiftR, AstFlag::EMPTY, 9, false, true  }, // >>=
 };
 
-
-
-static Lexeme next(CoreData *core) noexcept
+static u64 bitmask_n(const u64 n) noexcept
 {
-	ASSERT_OR_IGNORE(core->parser.current_token < core->parser.tokens.used());
-	const Lexeme next = core->parser.tokens.begin()[core->parser.current_token];
-	core->parser.current_token += 1;
+	ASSERT_OR_IGNORE(n <= 64);
+	return (n == 64) ? 0xFFFFFFFFFFFFFFFFUL :
+	   (1UL << n) - 1UL;
+}
+
+
+static SourceId source_id_from_file_pos(CoreData *core, u32 file_pos) noexcept
+{
+	return static_cast<SourceId>(core->parser.source_id_base + file_pos);
+}
+
+static u64 bitmask_highest_n_set(const u64 n) noexcept
+{
+	ASSERT_OR_IGNORE(n <= 64);
+	return 0xFFFFFFFFFFFFFFFFUL << n;
+}
+
+static void set_bit_at_pos(ReservedVec<u64> *bitset, u64 pos) noexcept
+{
+	const u64 chunk_index = pos / 8 / 8;
+	const u64 intra_chunk_pos = pos & 0b00111111;
+	bitset->begin()[chunk_index] |= 1 << intra_chunk_pos;
+}
+
+static Token next(CoreData *core) noexcept
+{
+	Parser *p = &core->parser;
+	ASSERT_OR_IGNORE(p->current_token < p->tokens.used());
+	const Token next = p->tokens.begin()[p->current_token];
+	p->current_token += 1;
+
+	//                      v
+	// starts: 00000000000001000000101010111100000000000000000000000000000
+	// ends  : 00000000000000000001010101011010000000000000000000000000000
+	//                            ^
+
+	p->current_start_pos = p->current_end_pos + 1;
+	//                             v
+	// starts: 00000000000001000000101010111100000000000000000000000000000
+	// ends  : 00000000000000000001010101011010000000000000000000000000000
+	//                            ^
+
+	u64 current_start_index = p->current_start_pos / 8 / 8;
+
+	u64 zeros;
+	do {
+		// take the lower 6 bits, these represent a chunk local index
+		const u64 intra_chunk_pos = p->current_start_pos & 0b00111111;
+
+		// get the full chunk
+		const u64 current_chunk = p->token_starts.begin()[current_start_index];
+
+		//                             v
+		// starts: 00000000000001000000101010111100000000000000000000000000000
+		// bitmsk: 00000000000000000000111111111111111111111111111111111111111 &
+		//         -----------------------------------------------------------
+		// unexpl: 00000000000000000000101010111100000000000000000000000000000
+		const u64 unexplored_current_chunk = current_chunk & bitmask_highest_n_set(intra_chunk_pos);
+
+		// unexpl: 00000000000000000000101010111100000000000000000000000000000
+		// zeros : ^------------------^
+		zeros = count_trailing_zeros(unexplored_current_chunk);
+
+		// if unexpl is only zeros, we have no start in this chunk and can skip it
+		current_start_index += zeros == 64;
+
+		// unexpl: 00000000000000000000101010111100000000000000000000000000000
+		// oldpos:              ^
+		// zeros : ^------------------^
+		// advance by the difference
+		p->current_start_pos += zeros - intra_chunk_pos;
+	} while (zeros == 64);
+
+	//                             v
+	// starts: 00000000000001000000101010111100000000000000000000000000000
+	// ends  : 00000000000000000001010101011010000000000000000000000000000
+	//                            ^
+	p->current_end_pos = p->current_start_pos;
+
+	//                             v
+	// starts: 00000000000001000000101010111100000000000000000000000000000
+	// ends  : 00000000000000000001010101011010000000000000000000000000000
+	//                             ^
+	u64 current_end_index = p->current_end_pos / 8 / 8;
+	do {
+		// the idea is the same as above
+		const u64 intra_chunk_pos = p->current_end_pos & 0b00111111;
+		const u64 current_chunk = p->token_ends.begin()[current_end_index];
+		const u64 unexplored_current_chunk = current_chunk & bitmask_highest_n_set(intra_chunk_pos);
+
+		zeros = count_leading_zeros(unexplored_current_chunk);
+
+		current_end_index += zeros == 64;
+
+		p->current_end_pos += zeros - intra_chunk_pos;
+	} while (zeros == 64);
+
 	return next;
 }
 
-static Lexeme peek(CoreData *core) noexcept
+static Token peek(CoreData *core) noexcept
 {
 	ASSERT_OR_IGNORE(core->parser.current_token < core->parser.tokens.used());
 	return core->parser.tokens.begin()[core->parser.current_token];
 }
 
-static Lexeme peek_n(CoreData* core, u32 n) noexcept
+static Token peek_n(CoreData* core, u32 n) noexcept
 {
 	const u32 index = core->parser.current_token + n >= core->parser.tokens.used()
 		? core->parser.tokens.used() - 1
@@ -562,7 +654,7 @@ static void skip_whitespace(CoreData* core) noexcept
 	core->parser.curr = curr;
 }
 
-static Lexeme scan_identifier_token(CoreData* core, bool is_builtin) noexcept
+static Token scan_identifier_token(CoreData* core, bool is_builtin) noexcept
 {
 	const char8* curr = core->parser.curr;
 
@@ -584,27 +676,18 @@ static Lexeme scan_identifier_token(CoreData* core, bool is_builtin) noexcept
 		const Builtin builtin = static_cast<Builtin>(identifier_attachment);
 
 		if (builtin == Builtin::INVALID)
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexBuiltinUnknown);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexBuiltinUnknown);
 
-		Lexeme rst;
-		rst.token = Token::Builtin;
-		rst.builtin = builtin;
-
-		return rst;
+		return Token::Builtin;
 	}
 	else
 	{
 		const Token token = identifier_attachment == 0 ? Token::Ident : static_cast<Token>(identifier_attachment);
-
-		Lexeme rst;
-		rst.token = token;
-		rst.identifier_id = token == Token::Ident ? identifier_id : IdentifierId::INVALID;
-
-		return rst;
+		return token;
 	}
 }
 
-static Lexeme scan_number_token_with_base(CoreData* core, char8 base) noexcept
+static Token scan_number_token_with_base(CoreData* core, char8 base) noexcept
 {
 	const char8* curr = core->parser.curr;
 
@@ -650,18 +733,14 @@ static Lexeme scan_number_token_with_base(CoreData* core, char8 base) noexcept
 	}
 
 	if (curr == token_begin + 1)
-		parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberWithBaseMissingDigits);
+		parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexNumberWithBaseMissingDigits);
 
 	if (is_identifier_continuation_char(*curr))
-		parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberUnexpectedCharacterAfterInteger);
+		parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexNumberUnexpectedCharacterAfterInteger);
 
 	core->parser.curr = curr;
 
-	Lexeme rst;
-	rst.token = Token::LitInteger;
-	rst.integer_value = integer_value;
-
-	return rst;
+	return Token::LitInteger;
 }
 
 static u32 scan_utf8_char_surrogates(CoreData* core, u32 leader_value, u32 surrogate_count) noexcept
@@ -675,7 +754,7 @@ static u32 scan_utf8_char_surrogates(CoreData* core, u32 leader_value, u32 surro
 		const char8 surrogate = curr[i + 1];
 
 		if ((surrogate & 0xC0) != 0x80)
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterBadSurrogateCodeUnit);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexCharacterBadSurrogateCodeUnit);
 
 		codepoint |= (surrogate & 0x3F) << (6 * (surrogate_count - i - 1));
 	}
@@ -710,7 +789,7 @@ static u32 scan_utf8_char(CoreData* core) noexcept
 	}
 	else
 	{
-		parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterBadLeadCodeUnit);
+		parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexCharacterBadLeadCodeUnit);
 	}
 }
 
@@ -729,12 +808,12 @@ static u32 scan_escape_char(CoreData* core) noexcept
 		const u8 hi = hex_char_value(curr[2]);
 
 		if (hi == INVALID_HEX_CHAR_VALUE)
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceLowerXBadChar);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexCharacterEscapeSequenceLowerXBadChar);
 
 		const u8 lo = hex_char_value(curr[3]);
 
 		if (lo == INVALID_HEX_CHAR_VALUE)
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceLowerXBadChar);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexCharacterEscapeSequenceLowerXBadChar);
 
 		curr += 2;
 
@@ -752,13 +831,13 @@ static u32 scan_escape_char(CoreData* core) noexcept
 			const u8 char_value = hex_char_value(curr[i + 2]);
 
 			if (char_value == INVALID_HEX_CHAR_VALUE)
-				parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceUpperXInvalidChar);
+				parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexCharacterEscapeSequenceUpperXInvalidChar);
 
 			codepoint = codepoint * 16 + char_value;
 		}
 
 		if (codepoint > 0x10FFFF)
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceUpperXCodepointTooLarge);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexCharacterEscapeSequenceUpperXCodepointTooLarge);
 
 		curr += 6;
 
@@ -772,7 +851,7 @@ static u32 scan_escape_char(CoreData* core) noexcept
 			const char8 c = curr[i + 2];
 
 			if (c < '0' || c > '9')
-				parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceUInvalidChar);
+				parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexCharacterEscapeSequenceUInvalidChar);
 
 			codepoint = codepoint * 10 + c - '0';
 		}
@@ -821,7 +900,7 @@ static u32 scan_escape_char(CoreData* core) noexcept
 		break;
 
 	default:
-		parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterEscapeSequenceUnknown);
+		parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexCharacterEscapeSequenceUnknown);
 	}
 
 	core->parser.curr = curr + 2;
@@ -829,7 +908,7 @@ static u32 scan_escape_char(CoreData* core) noexcept
 	return codepoint;
 }
 
-static Lexeme scan_number_token(CoreData* core, char8 first) noexcept
+static Token scan_number_token(CoreData* core, char8 first) noexcept
 {
 	const char8* curr = core->parser.curr;
 
@@ -849,7 +928,7 @@ static Lexeme scan_number_token(CoreData* core, char8 first) noexcept
 		curr += 1;
 
 		if (!is_numeric_char(*curr))
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberUnexpectedCharacterAfterDecimalPoint);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexNumberUnexpectedCharacterAfterDecimalPoint);
 
 		while (is_numeric_char(*curr))
 			curr += 1;
@@ -866,7 +945,7 @@ static Lexeme scan_number_token(CoreData* core, char8 first) noexcept
 		}
 
 		if (is_alphabetic_char(*curr) || *curr == '_')
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberUnexpectedCharacterAfterFloat);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexNumberUnexpectedCharacterAfterFloat);
 
 		char8* strtod_end;
 
@@ -877,32 +956,24 @@ static Lexeme scan_number_token(CoreData* core, char8 first) noexcept
 		ASSERT_OR_IGNORE(strtod_end == curr);
 
 		if (errno == ERANGE)
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberFloatTooLarge);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexNumberFloatTooLarge);
 
 		core->parser.curr = curr;
 
-		Lexeme rst;
-		rst.token = Token::LitFloat;
-		rst.float_value = comp_float_from_f64(float_value);
-
-		return rst;
+		return Token::LitFloat;
 	}
 	else
 	{
 		if (is_alphabetic_char(*curr) || *curr == '_')
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexNumberUnexpectedCharacterAfterFloat);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexNumberUnexpectedCharacterAfterFloat);
 
 		core->parser.curr = curr;
 
-		Lexeme rst;
-		rst.token = Token::LitInteger;
-		rst.integer_value = integer_value;
-
-		return rst;
+		return Token::LitInteger;
 	}
 }
 
-static Lexeme scan_char_token(CoreData* core) noexcept
+static Token scan_char_token(CoreData* core) noexcept
 {
 	u32 codepoint;
 
@@ -912,18 +983,14 @@ static Lexeme scan_char_token(CoreData* core) noexcept
 		codepoint = scan_utf8_char(core);
 
 	if (*core->parser.curr != '\'')
-		parse_error_fatal(core, peek(core).source_id, CompileError::LexCharacterExpectedEnd);
+		parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexCharacterExpectedEnd);
 
 	core->parser.curr += 1;
 
-	Lexeme rst;
-	rst.token = Token::LitChar;
-	rst.char_value = codepoint;
-
-	return rst;
+	return Token::LitChar;
 }
 
-static Lexeme scan_string_token(CoreData* core) noexcept
+static Token scan_string_token(CoreData* core) noexcept
 {
 	char8 buffer[MAX_STRING_LITERAL_BYTES];
 
@@ -940,7 +1007,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 			const u32 bytes_to_copy = static_cast<u32>(curr - copy_begin);
 
 			if (buffer_index + bytes_to_copy > sizeof(buffer))
-				parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
+				parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexStringTooLong);
 
 			memcpy(buffer + buffer_index, copy_begin, bytes_to_copy);
 
@@ -955,7 +1022,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 			if (codepoint <= 0x7F)
 			{
 				if (buffer_index + 1 > sizeof(buffer))
-					parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
+					parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexStringTooLong);
 
 				buffer[buffer_index] = static_cast<char8>(codepoint);
 
@@ -964,7 +1031,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 			else if (codepoint <= 0x7FF)
 			{
 				if (buffer_index + 2 > sizeof(buffer))
-					parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
+					parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexStringTooLong);
 
 				buffer[buffer_index] = static_cast<char8>((codepoint >> 6) | 0xC0);
 
@@ -975,7 +1042,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 			else if (codepoint == 0x10000)
 			{
 				if (buffer_index + 3 > sizeof(buffer))
-					parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
+					parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexStringTooLong);
 
 				buffer[buffer_index] = static_cast<char8>((codepoint >> 12) | 0xE0);
 
@@ -990,7 +1057,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 				ASSERT_OR_IGNORE(codepoint <= 0x10FFFF);
 
 				if (buffer_index + 4 > sizeof(buffer))
-					parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
+					parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexStringTooLong);
 
 				buffer[buffer_index] = static_cast<char8>((codepoint >> 18) | 0xE0);
 
@@ -1007,11 +1074,11 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 		}
 		else if (*curr == '\n')
 		{
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexStringCrossesNewline);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexStringCrossesNewline);
 		}
 		else if (*curr == '\0')
 		{
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexStringMissingEnd);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexStringMissingEnd);
 		}
 		else
 		{
@@ -1022,7 +1089,7 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 	const u32 bytes_to_copy = static_cast<u32>(curr - copy_begin);
 
 	if (buffer_index + bytes_to_copy > sizeof(buffer))
-		parse_error_fatal(core, peek(core).source_id, CompileError::LexStringTooLong);
+		parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexStringTooLong);
 
 	memcpy(buffer + buffer_index, copy_begin, bytes_to_copy);
 
@@ -1037,15 +1104,10 @@ static Lexeme scan_string_token(CoreData* core) noexcept
 
 	core->parser.curr = curr + 1;
 
-	Lexeme rst;
-	rst.token = Token::LitString;
-	rst.string.value_begin = core_id_from_address(core, get(allocation));
-	rst.string.value_size = buffer_index;
-
-	return rst;
+	return Token::LitString;
 }
 
-static Lexeme next_without_source(CoreData* core) noexcept
+static Token next_without_source(CoreData* core) noexcept
 {
 	const char8 first = *core->parser.curr;
 
@@ -1085,13 +1147,13 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		if (is_identifier_continuation_char(second))
 		{
 			if (!core->parser.is_std)
-				parse_error_fatal(core, peek(core).source_id, CompileError::LexIdentifierInitialUnderscore);
+				parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexIdentifierInitialUnderscore);
 
 			return scan_identifier_token(core, true);
 		}
 		else
 		{
-			return { Token::Wildcard };
+			return Token::Wildcard;
 		}
 
 
@@ -1100,7 +1162,7 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpSetAdd };
+			return Token::OpSetAdd;
 		}
 		else if (second == ':')
 		{
@@ -1108,18 +1170,18 @@ static Lexeme next_without_source(CoreData* core) noexcept
 			{
 				core->parser.curr += 2;
 
-				return { Token::OpSetAddTC };
+				return Token::OpSetAddTC;
 			}
 			else
 			{
 				core->parser.curr += 1;
 
-				return { Token::OpAddTC };
+				return Token::OpAddTC;
 			}
 		}
 		else
 		{
-			return { Token::OpAdd };
+			return Token::OpAdd;
 		}
 
 	case '-':
@@ -1127,7 +1189,7 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		{
 			core->parser.curr += 1;
 
-			return { Token::ThinArrowR };
+			return Token::ThinArrowR;
 		}
 		else if (second == ':')
 		{
@@ -1135,24 +1197,24 @@ static Lexeme next_without_source(CoreData* core) noexcept
 			{
 				core->parser.curr += 2;
 
-				return { Token::OpSetSubTC };
+				return Token::OpSetSubTC;
 			}
 			else
 			{
 				core->parser.curr += 1;
 
-				return { Token::OpSubTC };
+				return Token::OpSubTC;
 			}
 		}
 		else if (second == '=')
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpSetSub };
+			return Token::OpSetSub;
 		}
 		else
 		{
-			return { Token::OpSub };
+			return Token::OpSub;
 		}
 
 	case '*':
@@ -1160,7 +1222,7 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpSetMul };
+			return Token::OpSetMul;
 		}
 		else if (second == ':')
 		{
@@ -1168,22 +1230,22 @@ static Lexeme next_without_source(CoreData* core) noexcept
 			{
 				core->parser.curr += 2;
 
-				return { Token::OpSetMulTC };
+				return Token::OpSetMulTC;
 			}
 			else
 			{
 				core->parser.curr += 1;
 
-				return { Token::OpMulTC };
+				return Token::OpMulTC;
 			}
 		}
 		else if (second == '/')
 		{
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexCommentMismatchedEnd);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexCommentMismatchedEnd);
 		}
 		else
 		{
-			return { Token::OpMulOrTypPtr };
+			return Token::OpMulOrTypPtr;
 		}
 
 	case '/':
@@ -1191,11 +1253,11 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpSetDiv };
+			return Token::OpSetDiv;
 		}
 		else
 		{
-			return { Token::OpDiv };
+			return Token::OpDiv;
 		}
 
 	case '%':
@@ -1203,11 +1265,11 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpSetMod };
+			return Token::OpSetMod;
 		}
 		else
 		{
-			return { Token::OpMod };
+			return Token::OpMod;
 		}
 
 	case '&':
@@ -1215,17 +1277,17 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpLogAnd };
+			return Token::OpLogAnd;
 		}
 		else if (second == '=')
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpSetAnd };
+			return Token::OpSetAnd;
 		}
 		else
 		{
-			return { Token::OpAnd };
+			return Token::OpAnd;
 		}
 
 	case '|':
@@ -1233,17 +1295,17 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpLogOr };
+			return Token::OpLogOr;
 		}
 		else if (second == '=')
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpSetOr };
+			return Token::OpSetOr;
 		}
 		else
 		{
-			return { Token::OpOr };
+			return Token::OpOr;
 		}
 
 	case '^':
@@ -1251,11 +1313,11 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpSetXor };
+			return Token::OpSetXor;
 		}
 		else
 		{
-			return { Token::OpXor };
+			return Token::OpXor;
 		}
 
 	case '<':
@@ -1265,30 +1327,30 @@ static Lexeme next_without_source(CoreData* core) noexcept
 			{
 				core->parser.curr += 2;
 
-				return { Token::OpSetShl };
+				return Token::OpSetShl;
 			}
 			else
 			{
 				core->parser.curr += 1;
 
-				return { Token::OpShl };
+				return Token::OpShl;
 			}
 		}
 		else if (second == '=')
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpLe };
+			return Token::OpLe;
 		}
 		else if (second == '-')
 		{
 			core->parser.curr += 1;
 
-			return { Token::ThinArrowL };
+			return Token::ThinArrowL;
 		}
 		else
 		{
-			return { Token::OpLt };
+			return Token::OpLt;
 		}
 
 	case '>':
@@ -1298,24 +1360,24 @@ static Lexeme next_without_source(CoreData* core) noexcept
 			{
 				core->parser.curr += 2;
 
-				return { Token::OpSetShr };
+				return Token::OpSetShr;
 			}
 			else
 			{
 				core->parser.curr += 1;
 
-				return { Token::OpShr };
+				return Token::OpShr;
 			}
 		}
 		else if (second == '=')
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpGe };
+			return Token::OpGe;
 		}
 		else
 		{
-			return { Token::OpGt };
+			return Token::OpGt;
 		}
 
 	case '.':
@@ -1325,42 +1387,42 @@ static Lexeme next_without_source(CoreData* core) noexcept
 			{
 				core->parser.curr += 2;
 
-				return { Token::TypVar };
+				return Token::TypVar;
 			}
 			else
 			{
 				core->parser.curr += 1;
 
-				return { Token::DoubleDot };
+				return Token::DoubleDot;
 			}
 		}
 		else if (second == '*')
 		{
 			core->parser.curr += 1;
 
-			return { Token::UOpDeref };
+			return Token::UOpDeref;
 		}
 		else if (second == '[')
 		{
 			core->parser.curr += 1;
 
-			return { Token::ArrayInitializer };
+			return Token::ArrayInitializer;
 		}
 		else if (second == '{')
 		{
 			core->parser.curr += 1;
 
-			return { Token::CompositeInitializer };
+			return Token::CompositeInitializer;
 		}
 		else if (second == '&')
 		{
 			core->parser.curr += 1;
 
-			return { Token::UOpAddr };
+			return Token::UOpAddr;
 		}
 		else
 		{
-			return { Token::OpMemberOrRef };
+			return Token::OpMemberOrRef;
 		}
 
 	case '!':
@@ -1368,11 +1430,11 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpNe };
+			return Token::OpNe;
 		}
 		else
 		{
-			return { Token::UOpLogNot };
+			return Token::UOpLogNot;
 		}
 
 	case '=':
@@ -1380,104 +1442,116 @@ static Lexeme next_without_source(CoreData* core) noexcept
 		{
 			core->parser.curr += 1;
 
-			return { Token::OpEq };
+			return Token::OpEq;
 		}
 		else if (second == '>')
 		{
 			core->parser.curr += 1;
 
-			return { Token::WideArrowR };
+			return Token::WideArrowR;
 		}
 		else
 		{
-			return { Token::OpSet };
+			return Token::OpSet;
 		}
 
 	case '~':
-		return { Token::UOpNot };
+		return Token::UOpNot;
 
 	case '?':
-		return { Token::TypOptPtr };
+		return Token::TypOptPtr;
 
 	case ':':
-		return { Token::Colon };
+		return Token::Colon;
 
 	case ',':
-		return { Token::Comma };
+		return Token::Comma;
 
 	case '#':
-		return { Token::Pragma };
+		return Token::Pragma;
 
 	case '[':
 		if (second == '.' && core->parser.curr[1] == '.' && core->parser.curr[2] == '.' && core->parser.curr[3] == ']')
 		{
 			core->parser.curr += 4;
 
-			return { Token::TypTailArray };
+			return Token::TypTailArray;
 		}
 		else if (second == '*' && core->parser.curr[1] == ']')
 		{
 			core->parser.curr += 2;
 
-			return { Token::TypMultiPtr };
+			return Token::TypMultiPtr;
 		}
 		else if (second == '?' && core->parser.curr[1] == ']')
 		{
 			core->parser.curr += 2;
 
-			return { Token::TypOptMultiPtr };
+			return Token::TypOptMultiPtr;
 		}
 		else if (second == ']')
 		{
 			core->parser.curr += 1;
 
-			return { Token::TypSlice };
+			return Token::TypSlice;
 		}
 		else
 		{
-			return { Token::BracketL };
+			return Token::BracketL;
 		}
 
 	case ']':
-		return { Token::BracketR };
+		return Token::BracketR;
 
 	case '{':
-		return { Token::CurlyL };
+		return Token::CurlyL;
 
 	case '}':
-		return { Token::CurlyR };
+		return Token::CurlyR;
 
 	case '(':
-		return { Token::ParenL };
+		return Token::ParenL;
 
 	case ')':
-		return { Token::ParenR };
+		return Token::ParenR ;
 
 	case '\0':
 		core->parser.curr -= 1;
 
 		if (core->parser.curr != core->parser.end)
-			parse_error_fatal(core, peek(core).source_id, CompileError::LexNullCharacter);
+			parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexNullCharacter);
 
-		return { Token::END_OF_SOURCE };
+		return Token::END_OF_SOURCE ;
 
 	default:
-		parse_error_fatal(core, peek(core).source_id, CompileError::LexUnexpectedCharacter);
+		parse_error_fatal(core, source_id_from_file_pos(core, core->parser.current_start_pos), CompileError::LexUnexpectedCharacter);
 	}
 }
 
 
-static Lexeme next_token(CoreData* core) noexcept
+static void tokenize_file(CoreData* core) noexcept
 {
-	skip_whitespace(core);
+	while (true)
+	{
+		skip_whitespace(core);
 
-	const SourceId source_id = static_cast<SourceId>(core->parser.source_id_base + static_cast<u32>(core->parser.curr - core->parser.begin));
+		// TODO: where do we handle the src id
+		// TODO: where do we handle the vectorized classification?
 
-	Lexeme rst = next_without_source(core);
+		core->parser.current_start_pos = core->parser.curr - core->parser.begin;
+		const Token token = next_without_source(core);
+		core->parser.current_end_pos = core->parser.curr - core->parser.begin - 1;
+		core->parser.tokens.append(token);
 
-	rst.source_id = source_id;
+		set_bit_at_pos(&core->parser.token_starts, core->parser.current_start_pos);
+		set_bit_at_pos(&core->parser.token_ends, core->parser.current_end_pos);
 
-	return rst;
+		core->parser.current_start_pos = core->parser.current_end_pos + 1;
+
+		if (token == Token::END_OF_SOURCE)
+			break;
+	}
+
 }
 
 static void skip(CoreData* core) noexcept
@@ -1704,9 +1778,10 @@ static AstBuilderToken parse_definition(CoreData* core, bool is_optional_type, b
 
 static AstBuilderToken parse_return(CoreData* core) noexcept
 {
-	ASSERT_OR_IGNORE(peek(core).token == Token::KwdReturn);
+	ASSERT_OR_IGNORE(peek(core) == Token::KwdReturn);
 
-	const SourceId source_id = next(core).source_id;
+	(void) next(core);
+	const SourceId source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 	const AstBuilderToken value_token = parse_expr(core, true);
 
@@ -1715,9 +1790,10 @@ static AstBuilderToken parse_return(CoreData* core) noexcept
 
 static AstBuilderToken parse_break(CoreData* core) noexcept
 {
-	ASSERT_OR_IGNORE(peek(core).token == Token::KwdBreak);
+	ASSERT_OR_IGNORE(peek(core) == Token::KwdBreak);
 
-	const SourceId source_id = next(core).source_id;
+	(void) next(core);
+	const SourceId source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 	const AstBuilderToken value_token = parse_expr(core, true);
 
@@ -1728,7 +1804,7 @@ static AstBuilderToken parse_argument(CoreData* core) noexcept
 {
 	const Lexeme lexeme = peek(core);
 
-	if (is_definition_start(lexeme.token) || (lexeme.token == Token::Ident && peek_n(core, 1).token == Token::Colon))
+	if (is_definition_start(lexeme.token) || (lexeme.token == Token::Ident && peek_n(core, 1) == Token::Colon))
 		return parse_definition(core, true, true, false, nullptr);
 	else
 		return parse_expr(core, true);
@@ -1754,9 +1830,10 @@ static AstBuilderToken parse_statement(CoreData* core, bool* out_is_definition) 
 
 static AstBuilderToken parse_where(CoreData* core) noexcept
 {
-	ASSERT_OR_IGNORE(peek(core).token == Token::KwdWhere);
+	ASSERT_OR_IGNORE(peek(core) == Token::KwdWhere);
 
-	const SourceId source_id = next(core).source_id;
+	(void) next(core);
+	const SourceId source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 	const AstBuilderToken first_child_token = parse_definition(core, true, false, false, nullptr);
 
@@ -1764,12 +1841,12 @@ static AstBuilderToken parse_where(CoreData* core) noexcept
 
 	while (true)
 	{
-		if (peek(core).token != Token::Comma)
+		if (peek(core) != Token::Comma)
 			break;
 
 		skip(core);
 
-		const SourceId definition_source_id = peek(core).source_id;
+		const SourceId definition_source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 		parse_definition(core, true, false, false, nullptr);
 
@@ -1784,11 +1861,12 @@ static AstBuilderToken parse_where(CoreData* core) noexcept
 
 static AstBuilderToken parse_if(CoreData* core) noexcept
 {
-	ASSERT_OR_IGNORE(peek(core).token == Token::KwdIf);
+	ASSERT_OR_IGNORE(peek(core) == Token::KwdIf);
 
 	AstFlag flags = AstFlag::EMPTY;
 
-	const SourceId source_id = next(core).source_id;
+	(void) next(core);
+	const SourceId source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 	const AstBuilderToken first_child_token = parse_expr(core, false);
 
@@ -1836,7 +1914,7 @@ static AstBuilderToken try_parse_foreach(CoreData* core, SourceId source_id) noe
 {
 	bool is_foreach = false;
 
-	if (is_definition_start(peek(core).token))
+	if (is_definition_start(peek(core)))
 	{
 		is_foreach = true;
 	}
@@ -1909,11 +1987,12 @@ static AstBuilderToken try_parse_foreach(CoreData* core, SourceId source_id) noe
 
 static AstBuilderToken parse_for(CoreData* core) noexcept
 {
-	ASSERT_OR_IGNORE(peek(core).token == Token::KwdFor);
+	ASSERT_OR_IGNORE(peek(core) == Token::KwdFor);
 
 	AstFlag flags = AstFlag::EMPTY;
 
-	const SourceId source_id = next(core).source_id;
+	(void) next(core);
+	const SourceId source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 	if (const AstBuilderToken foreach_token = try_parse_foreach(core, source_id); foreach_token != AstBuilderToken::NO_CHILDREN)
 		return foreach_token;
@@ -1961,9 +2040,10 @@ static AstBuilderToken parse_for(CoreData* core) noexcept
 
 static AstBuilderToken parse_case(CoreData* core) noexcept
 {
-	ASSERT_OR_IGNORE(peek(core).token == Token::KwdCase);
+	ASSERT_OR_IGNORE(peek(core) == Token::KwdCase);
 
-	const SourceId source_id = next(core).source_id;
+	(void) next(core);
+	const SourceId source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 	const AstBuilderToken first_child_token = parse_expr(core, false);
 
@@ -1979,11 +2059,12 @@ static AstBuilderToken parse_case(CoreData* core) noexcept
 
 static AstBuilderToken parse_switch(CoreData* core) noexcept
 {
-	ASSERT_OR_IGNORE(peek(core).token == Token::KwdSwitch);
+	ASSERT_OR_IGNORE(peek(core) == Token::KwdSwitch);
 
 	AstFlag flags = AstFlag::EMPTY;
 
-	const SourceId source_id = next(core).source_id;
+	(void) next(core);
+	const SourceId source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 	const AstBuilderToken first_child_token = parse_expr(core, false);
 
@@ -2020,15 +2101,16 @@ static AstBuilderToken parse_switch(CoreData* core) noexcept
 
 static AstBuilderToken parse_requires(CoreData* core) noexcept
 {
-	ASSERT_OR_IGNORE(peek(core).token == Token::KwdRequires);
+	ASSERT_OR_IGNORE(peek(core) == Token::KwdRequires);
 
-	const SourceId source_id = next(core).source_id;
+	(void) next(core);
+	const SourceId source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 	const AstBuilderToken first_child_token = parse_expr(core, false);
 
 	while (true)
 	{
-		if (peek(core).token != Token::Comma)
+		if (peek(core) != Token::Comma)
 			break;
 
 		skip(core);
@@ -2041,15 +2123,16 @@ static AstBuilderToken parse_requires(CoreData* core) noexcept
 
 static AstBuilderToken parse_ensures(CoreData* core) noexcept
 {
-	ASSERT_OR_IGNORE(peek(core).token == Token::KwdEnsures);
+	ASSERT_OR_IGNORE(peek(core) == Token::KwdEnsures);
 
-	const SourceId source_id = next(core).source_id;
+	(void) next(core);
+	const SourceId source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 	const AstBuilderToken first_child_token = parse_expr(core, false);
 
 	while (true)
 	{
-		if (peek(core).token != Token::Comma)
+		if (peek(core) != Token::Comma)
 			break;
 
 		skip(core);
@@ -2181,11 +2264,12 @@ static AstBuilderToken parse_func(CoreData* core) noexcept
 
 static AstBuilderToken parse_trait(CoreData* core) noexcept
 {
-	ASSERT_OR_IGNORE(peek(core).token == Token::KwdTrait);
+	ASSERT_OR_IGNORE(peek(core) == Token::KwdTrait);
 
 	AstFlag flags = AstFlag::EMPTY;
 
-	const SourceId source_id = next(core).source_id;
+	(void) next(core);
+	const SourceId source_id = source_id_from_file_pos(core, core->parser.current_start_pos);
 
 	Lexeme lexeme = next(core);
 
@@ -2749,7 +2833,7 @@ static AstBuilderToken parse_expr(CoreData* core, bool allow_complex) noexcept
 
 				lexeme = peek(core);
 
-				if (is_definition_start(lexeme.token) || peek_n(core, 1).token == Token::ThinArrowR)
+				if (is_definition_start(lexeme.token) || peek_n(core, 1) == Token::ThinArrowR)
 				{
 					flags |= AstFlag::Catch_HasDefinition;
 
@@ -2906,9 +2990,15 @@ INTERNAL bool parser_validate_config([[maybe_unused]] const Config* config, [[ma
 INTERNAL MemoryRequirements parser_memory_requirements([[maybe_unused]] const Config* config) noexcept
 {
 	MemoryRequirements reqs;
-	reqs.count = 1;
+	reqs.count = 3;
 	reqs.ranges[0].size = TOKEN_RESERVE;
 	reqs.ranges[0].max_offset = UINT64_MAX;
+
+	reqs.ranges[1].size = 1 << 16;
+	reqs.ranges[1].max_offset = UINT64_MAX;
+
+	reqs.ranges[2].size = 1 << 16;
+	reqs.ranges[2].max_offset = UINT64_MAX;
 
 	return reqs;
 }
@@ -2921,7 +3011,11 @@ INTERNAL void parser_init(CoreData* core, [[maybe_unused]] MemoryAllocation allo
 	parser->suppress_errors = false;
 
 	parser->tokens.init(allocation.ranges[0], 1 << 16);
+	parser->tokens.init(allocation.ranges[1], 1 << 16);
+	parser->tokens.init(allocation.ranges[2], 1 << 16);
 	parser->current_token = 0;
+	parser->current_start_pos = 0;
+	parser->current_end_pos = 0;
 
 	for (const AttachmentRange keyword : KEYWORDS)
 		identifier_set_attachment(core, keyword.range(), keyword.attachment());
@@ -2930,17 +3024,6 @@ INTERNAL void parser_init(CoreData* core, [[maybe_unused]] MemoryAllocation allo
 INTERNAL void parser_cleanup(CoreData* core) noexcept
 {
 	(void) core;
-}
-
-INTERNAL void tokenize_file(CoreData *core) noexcept
-{
-	while (true)
-	{
-		const Lexeme token = next_token(core);
-		core->parser.tokens.append(token);
-		if (token.token == Token::END_OF_SOURCE)
-			break;
-	}
 }
 
 
@@ -2956,6 +3039,9 @@ INTERNAL Maybe<AstNode*> parse(CoreData* core, Range<char8> content, SourceId so
 	core->parser.has_errors = false;
 
 	tokenize_file(core);
+	core->parser.current_token = 0;
+	core->parser.current_start_pos = 0;
+	core->parser.current_end_pos = 0;
 
 	//print(minos::standard_file_handle(minos::StdFileName::StdErr), "Tokenized elems: %, size: %\n", core->parser.tokens.used(), core->parser.tokens.used() * sizeof(Lexeme));
 

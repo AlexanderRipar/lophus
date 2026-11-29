@@ -236,11 +236,19 @@ struct Parser
 
 	const char8* end;
 
-	// ReservedVec<LexerToken> tokens;
-
-	ReservedVec<Lexeme> tokens;
+	ReservedVec<Token> tokens;
 
 	u32 current_token;
+
+	// these two represent a bitstring over the input file.
+	// a 1 at some position indicates a respective token start/end.
+	ReservedVec<u64> token_starts;
+
+	ReservedVec<u64> token_ends;
+
+	u32 current_start_pos;
+
+	u32 current_end_pos;
 
 	u32 source_id_base;
 
