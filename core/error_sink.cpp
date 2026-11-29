@@ -218,7 +218,7 @@ INTERNAL void error_sink_init(CoreData* core, MemoryAllocation allocation) noexc
 
 	errors->source_tab_size = static_cast<u8>(core->config->diagnostics.source_tab_size);
 
-	errors->records.init(allocation.ranges[0], 1024);
+	errors->records.init(allocation.ranges[0]);
 
 	errors->sink = core->config->diagnostics.sink.sink;
 }

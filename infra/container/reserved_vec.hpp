@@ -20,54 +20,29 @@ private:
 
 	Index m_used;
 
-	Index m_committed;
-
-	Index m_commit_increment;
-
 	Index m_reserved;
-
-	void ensure_capacity(Index extra_used) noexcept
-	{
-		const u64 required_commit = m_used + extra_used;
-
-		if (required_commit <= m_committed)
-			return;
-
-		if (required_commit > m_reserved)
-			panic("Could not allocate additional memory, as the required memory (% bytes) exceeds the reserve of % bytes\n", required_commit * sizeof(T), m_reserved * sizeof(T));
-
-		const Index new_commit = next_multiple(static_cast<Index>(required_commit), m_commit_increment);
-
-		if (!minos::mem_commit(m_memory + m_committed, (new_commit - m_committed) * sizeof(T)))
-			panic("Could not allocate additional memory (% bytes - error 0x%[|X])\n", (new_commit - m_committed) * sizeof(T), minos::last_error());
-
-		m_committed = new_commit;
-	}
 
 public:
 
-	void init(MutRange<byte> memory, Index commit_increment) noexcept
+	void init(MutRange<byte> memory) noexcept
 	{
+		const u64 page_size = minos::page_bytes();
+
 		ASSERT_OR_IGNORE(reinterpret_cast<u64>(memory.begin()) % alignof(T) == 0 && memory.count() % sizeof(T) == 0);
 
-		ASSERT_OR_IGNORE((reinterpret_cast<u64>(memory.begin()) & (minos::page_bytes() - 1)) == 0 && (memory.count() & (minos::page_bytes() - 1)) == 0);
-
-		ASSERT_OR_IGNORE(memory.count() >= commit_increment * sizeof(T));
-
-		m_memory = reinterpret_cast<T*>(memory.begin());
-
-		if (!minos::mem_commit(m_memory, commit_increment * sizeof(T)))
-			panic("Could not commit initial memory (% bytes - error 0x%[|X])\n", commit_increment * sizeof(T), minos::last_error());
-
-		m_used = 0;
-
-		m_committed = commit_increment;
-
-		m_commit_increment = commit_increment;
+		ASSERT_OR_IGNORE((reinterpret_cast<u64>(memory.begin()) & (page_size - 1)) == 0 && (memory.count() & (page_size - 1)) == 0);
 
 		ASSERT_OR_IGNORE(memory.count() % sizeof(T) == 0 && memory.count() / sizeof(T) <= std::numeric_limits<Index>::max());
 
+		ASSERT_OR_IGNORE(memory.count() != 0);
+
+		m_memory = reinterpret_cast<T*>(memory.begin());
+
+		m_used = 0;
+
 		m_reserved = static_cast<Index>(memory.count() / sizeof(T));
+
+		minos::mem_set_access(memory.end() - page_size, 1, minos::Access::None);
 	}
 
 	void append(const T& data) noexcept
@@ -77,8 +52,6 @@ public:
 
 	void append(const T* data, Index count) noexcept
 	{
-		ensure_capacity(count);
-
 		memcpy(m_memory + m_used, data, count * sizeof(T));
 
 		m_used += count;
@@ -90,8 +63,6 @@ public:
 
 		const Index count = bytes / sizeof(T);
 
-		ensure_capacity(count);
-
 		memcpy(m_memory + m_used, data, count * sizeof(T));
 
 		m_used += count;
@@ -101,8 +72,6 @@ public:
 	{
 		const Index count = (bytes + sizeof(T) - 1) / sizeof(T);
 
-		ensure_capacity(count);
-
 		memcpy(m_memory + m_used, data, count * sizeof(T));
 
 		m_used += count;
@@ -110,8 +79,6 @@ public:
 
 	T* reserve() noexcept
 	{
-		ensure_capacity(1);
-
 		m_used += 1;
 
 		return m_memory + m_used - 1;
@@ -119,8 +86,6 @@ public:
 
 	T* reserve(Index count) noexcept
 	{
-		ensure_capacity(count);
-
 		m_used += count;
 
 		return m_memory + m_used - count;
@@ -132,8 +97,6 @@ public:
 
 		const Index count = bytes / sizeof(T);
 
-		ensure_capacity(count);
-
 		void* const result = m_memory + m_used;
 
 		m_used += count;
@@ -144,8 +107,6 @@ public:
 	void* reserve_padded(Index bytes) noexcept
 	{
 		const Index count = (bytes + sizeof(T) - 1) / sizeof(T);
-
-		ensure_capacity(count);
 
 		void* const result = m_memory + m_used;
 
@@ -165,8 +126,6 @@ public:
 
 		const u32 new_used = next_multiple(m_used, static_cast<Index>(alignment / sizeof(T)));
 
-		ensure_capacity(new_used - m_used);
-
 		m_used = new_used;
 	}
 
@@ -174,16 +133,14 @@ public:
 	{
 		m_used = 0;
 
-		if (preserved_commit >= m_committed)
+		if (preserved_commit >= m_used)
 			return;
 
 		const u32 page_bytes = minos::page_bytes();
 
-		const u64 target_commit_bytes = (static_cast<u64>(preserved_commit) * sizeof(T) + page_bytes - 1) & ~static_cast<u64>((page_bytes - 1));
+		const u64 new_commit = static_cast<u64>(m_used * sizeof(T) + page_bytes - 1) & ~static_cast<u64>(page_bytes - 1);
 
-		minos::mem_decommit(reinterpret_cast<byte*>(m_memory) + target_commit_bytes, static_cast<u64>(m_committed) * sizeof(T) - target_commit_bytes);
-
-		m_committed = static_cast<Index>(target_commit_bytes / sizeof(T));
+		minos::mem_reset(reinterpret_cast<byte*>(m_memory) + new_commit, m_reserved * sizeof(T) - new_commit);
 	}
 
 	T& top() noexcept
@@ -216,9 +173,9 @@ public:
 
 	void free_region(void* begin, Index count) noexcept
 	{
-		ASSERT_OR_IGNORE(begin >= m_memory && static_cast<byte*>(begin) + count < m_memory + m_committed);
+		ASSERT_OR_IGNORE(begin >= m_memory && static_cast<byte*>(begin) + count < m_memory + m_reserved);
 
-		minos::mem_decommit(begin, count);
+		minos::mem_reset(begin, count);
 	}
 
 	void free_region(void* begin, void* end) noexcept
@@ -249,11 +206,6 @@ public:
 	Index used() const noexcept
 	{
 		return m_used;
-	}
-
-	Index committed() const noexcept
-	{
-		return m_committed;
 	}
 
 	Index reserved() const noexcept

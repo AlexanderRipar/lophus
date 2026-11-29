@@ -73,202 +73,6 @@ static Range<char8> format_handle(minos::GenericHandle handle, MutRange<char8> o
 }
 
 
-static void mem_reserve_succeeds_on_small_allocation() noexcept
-{
-	MINOS_TEST_BEGIN;
-
-	static constexpr u64 bytes_4_kb = 4096;
-
-	void* const memory = minos::mem_reserve(bytes_4_kb);
-
-	TEST_UNEQUAL(memory, nullptr);
-
-	minos::mem_unreserve(memory, bytes_4_kb);
-
-	MINOS_TEST_END;
-}
-
-static void mem_reserve_succeeds_on_small_odd_sized_allocation() noexcept
-{
-	MINOS_TEST_BEGIN;
-
-	static constexpr u64 bytes_4_kb_and_a_bit = 5210;
-
-	void* const memory = minos::mem_reserve(bytes_4_kb_and_a_bit);
-
-	TEST_UNEQUAL(memory, nullptr);
-
-	minos::mem_unreserve(memory, bytes_4_kb_and_a_bit);
-
-	MINOS_TEST_END;
-}
-
-static void mem_reserve_succeeds_on_huge_allocation() noexcept
-{
-	MINOS_TEST_BEGIN;
-
-	static constexpr const u64 bytes_256_gb = static_cast<u64>(1024) * static_cast<u64>(1024) * static_cast<u64>(1024) * static_cast<u64>(256);
-
-	void* const memory = minos::mem_reserve(bytes_256_gb);
-
-	TEST_UNEQUAL(memory, nullptr);
-
-	minos::mem_unreserve(memory, bytes_256_gb);
-
-	MINOS_TEST_END;
-}
-
-static void mem_commit_with_reserved_pointer_and_exact_size_succeeds() noexcept
-{
-	MINOS_TEST_BEGIN;
-
-	static constexpr u64 bytes = 1024 * 1024 + 123;
-
-	byte* const memory = static_cast<byte*>(minos::mem_reserve(bytes));
-
-	TEST_EQUAL(minos::mem_commit(memory, bytes), true);
-
-	TEST_EQUAL(memory[0], 0);
-
-	memory[0] = 0x5E;
-
-	TEST_EQUAL(memory[0], 0x5E);
-
-	TEST_EQUAL(memory[bytes - 1], 0);
-
-	memory[bytes - 1] = 0xA5;
-
-	TEST_EQUAL(memory[bytes - 1], 0xA5);
-
-	minos::mem_unreserve(memory, bytes);
-
-	MINOS_TEST_END;
-}
-
-static void mem_commit_with_reserved_pointer_and_smaller_size_succeeds() noexcept
-{
-	MINOS_TEST_BEGIN;
-
-	static constexpr u64 reserve_bytes = 1024 * 1024 + 123;
-
-	static constexpr u64 commit_bytes = reserve_bytes - 1024 * 400;
-
-	byte* const memory = static_cast<byte*>(minos::mem_reserve(reserve_bytes));
-
-	TEST_EQUAL(minos::mem_commit(memory, commit_bytes), true);
-
-	TEST_EQUAL(memory[0], 0);
-
-	memory[0] = 0x5E;
-
-	TEST_EQUAL(memory[0], 0x5E);
-
-	TEST_EQUAL(memory[commit_bytes - 1], 0);
-
-	memory[commit_bytes - 1] = 0xA5;
-
-	TEST_EQUAL(memory[commit_bytes - 1], 0xA5);
-
-	minos::mem_unreserve(memory, reserve_bytes);
-
-	MINOS_TEST_END;
-}
-
-static void mem_commit_with_offset_pointer_and_exact_size_succeeds() noexcept
-{
-	MINOS_TEST_BEGIN;
-
-	static constexpr u64 reserve_bytes = 1024 * 1024 + 123;
-
-	static constexpr u64 offset_bytes = 1024 * 204 + 801;
-
-	byte* const memory = static_cast<byte*>(minos::mem_reserve(reserve_bytes));
-
-	TEST_EQUAL(minos::mem_commit(memory + offset_bytes, reserve_bytes - offset_bytes), true);
-
-	TEST_EQUAL(memory[offset_bytes], 0);
-
-	memory[offset_bytes] = 0x5E;
-
-	TEST_EQUAL(memory[offset_bytes], 0x5E);
-
-	TEST_EQUAL(memory[reserve_bytes - 1], 0);
-
-	memory[reserve_bytes - 1] = 0xA5;
-
-	TEST_EQUAL(memory[reserve_bytes - 1], 0xA5);
-
-	minos::mem_unreserve(memory, reserve_bytes);
-
-	MINOS_TEST_END;
-}
-
-static void mem_commit_with_offset_pointer_and_smaller_size_succeeds() noexcept
-{
-	MINOS_TEST_BEGIN;
-
-	static constexpr u64 reserve_bytes = 1024 * 1024 + 123;
-
-	static constexpr u64 offset_bytes = 1024 * 204 + 801;
-
-	static constexpr u64 commit_bytes = reserve_bytes - offset_bytes - 1024 * 43 + 12;
-
-	byte* const memory = static_cast<byte*>(minos::mem_reserve(reserve_bytes));
-
-	TEST_EQUAL(minos::mem_commit(memory + offset_bytes, commit_bytes), true);
-
-	TEST_EQUAL(memory[offset_bytes], 0);
-
-	memory[offset_bytes] = 0x5E;
-
-	TEST_EQUAL(memory[offset_bytes], 0x5E);
-
-	TEST_EQUAL(memory[offset_bytes + commit_bytes - 1], 0);
-
-	memory[offset_bytes + commit_bytes - 1] = 0xA5;
-
-	TEST_EQUAL(memory[offset_bytes + commit_bytes - 1], 0xA5);
-
-	minos::mem_unreserve(memory, reserve_bytes);
-
-	MINOS_TEST_END;
-}
-
-static void mem_commit_repeated_on_same_memory_succeeds() noexcept
-{
-	MINOS_TEST_BEGIN;
-
-	static constexpr u64 bytes = 10000;
-
-	void* const memory = minos::mem_reserve(bytes);
-
-	TEST_EQUAL(minos::mem_commit(memory, bytes), true);
-
-	TEST_EQUAL(minos::mem_commit(memory, bytes), true);
-
-	minos::mem_unreserve(memory, bytes);
-
-	MINOS_TEST_END;
-}
-
-static void mem_decommit_on_aligned_pointer_and_exact_size_succeeds() noexcept
-{
-	MINOS_TEST_BEGIN;
-
-	static constexpr u64 bytes = 10000;
-
-	void* const memory = minos::mem_reserve(bytes);
-
-	TEST_EQUAL(minos::mem_commit(memory, bytes), true);
-
-	minos::mem_decommit(memory, minos::page_bytes());
-
-	minos::mem_unreserve(memory, bytes);
-
-	MINOS_TEST_END;
-}
-
-
 static void page_bytes_returns_nonzero_power_of_two() noexcept
 {
 	MINOS_TEST_BEGIN;
@@ -1023,11 +827,11 @@ static void file_read_unbuffered_file_with_page_alignment_and_zero_offset_on_sho
 
 	const u32 buf_bytes = minos::page_bytes();
 
-	byte* const buf = static_cast<byte*>(minos::mem_reserve(buf_bytes));
+	byte* const buf = static_cast<byte*>(minos::automem_reserve(buf_bytes, buf_bytes, minos::Access::Read | minos::Access::Write));
 
 	TEST_UNEQUAL(buf, nullptr);
 
-	TEST_EQUAL(minos::mem_commit(buf, buf_bytes), true);
+	minos::mem_prepare_os_write(buf, buf_bytes);
 
 	TEST_EQUAL(minos::file_read(file, MutRange{ buf, buf_bytes }, 0, &bytes_read), true);
 
@@ -1035,7 +839,7 @@ static void file_read_unbuffered_file_with_page_alignment_and_zero_offset_on_sho
 
 	minos::file_close(file);
 
-	minos::mem_unreserve(buf, buf_bytes);
+	minos::mem_release(buf, buf_bytes);
 
 	MINOS_TEST_END;
 }
@@ -1061,11 +865,11 @@ static void file_read_unbuffered_file_with_page_alignment_and_zero_offset_on_lon
 
 	const u32 buf_bytes = minos::page_bytes();
 
-	byte* const buf = static_cast<byte*>(minos::mem_reserve(buf_bytes));
+	byte* const buf = static_cast<byte*>(minos::automem_reserve(buf_bytes, buf_bytes, minos::Access::Read | minos::Access::Write));
 
 	TEST_UNEQUAL(buf, nullptr);
 
-	TEST_EQUAL(minos::mem_commit(buf, buf_bytes), true);
+	minos::mem_prepare_os_write(buf, buf_bytes);
 
 	TEST_EQUAL(minos::file_read(file, MutRange{ buf, buf_bytes }, 0, &bytes_read), true);
 
@@ -1073,7 +877,7 @@ static void file_read_unbuffered_file_with_page_alignment_and_zero_offset_on_lon
 
 	minos::file_close(file);
 
-	minos::mem_unreserve(buf, buf_bytes);
+	minos::mem_release(buf, buf_bytes);
 
 	MINOS_TEST_END;
 }
@@ -1101,11 +905,11 @@ static void file_read_unbuffered_file_with_page_alignment_and_nonzero_offset_on_
 
 	TEST_EQUAL(buf_bytes % 4096, 0);
 
-	byte* const buf = static_cast<byte*>(minos::mem_reserve(buf_bytes));
+	byte* const buf = static_cast<byte*>(minos::automem_reserve(buf_bytes, buf_bytes, minos::Access::Read | minos::Access::Write));
 
 	TEST_UNEQUAL(buf, nullptr);
 
-	TEST_EQUAL(minos::mem_commit(buf, buf_bytes), true);
+	minos::mem_prepare_os_write(buf, buf_bytes);
 
 	TEST_EQUAL(minos::file_read(file, MutRange{ buf, buf_bytes }, 4096, &bytes_read), true);
 
@@ -1113,7 +917,7 @@ static void file_read_unbuffered_file_with_page_alignment_and_nonzero_offset_on_
 
 	minos::file_close(file);
 
-	minos::mem_unreserve(buf, buf_bytes);
+	minos::mem_release(buf, buf_bytes);
 
 	MINOS_TEST_END;
 }
@@ -1141,11 +945,11 @@ static void file_read_unbuffered_file_with_page_alignment_and_nonzero_offset_on_
 
 	TEST_EQUAL(buf_bytes % 4096, 0);
 
-	byte* const buf = static_cast<byte*>(minos::mem_reserve(buf_bytes));
+	byte* const buf = static_cast<byte*>(minos::automem_reserve(buf_bytes, buf_bytes, minos::Access::Read | minos::Access::Write));
 
 	TEST_UNEQUAL(buf, nullptr);
 
-	TEST_EQUAL(minos::mem_commit(buf, buf_bytes), true);
+	minos::mem_prepare_os_write(buf, buf_bytes);
 
 	TEST_EQUAL(minos::file_read(file, MutRange{ buf, buf_bytes }, buf_bytes * 2, &bytes_read), true);
 
@@ -1153,7 +957,7 @@ static void file_read_unbuffered_file_with_page_alignment_and_nonzero_offset_on_
 
 	minos::file_close(file);
 
-	minos::mem_unreserve(buf, buf_bytes);
+	minos::mem_release(buf, buf_bytes);
 
 	MINOS_TEST_END;
 }
@@ -1264,11 +1068,9 @@ static void file_write_unbuffered_file_with_page_alignment_on_existing_file_part
 
 	const u32 buf_bytes = page_bytes * 2;
 
-	byte* const buf = static_cast<byte*>(minos::mem_reserve(buf_bytes));
+	byte* const buf = static_cast<byte*>(minos::automem_reserve(buf_bytes, buf_bytes, minos::Access::Read | minos::Access::Write));
 
 	TEST_UNEQUAL(buf, nullptr);
-
-	TEST_EQUAL(minos::mem_commit(buf, buf_bytes), true);
 
 	memset(buf, 42, buf_bytes);
 
@@ -1288,7 +1090,7 @@ static void file_write_unbuffered_file_with_page_alignment_on_existing_file_part
 
 	minos::file_close(file);
 
-	minos::mem_unreserve(buf, buf_bytes);
+	minos::mem_release(buf, buf_bytes);
 
 	MINOS_TEST_END;
 }
@@ -1318,11 +1120,11 @@ static void file_write_unbuffered_file_with_page_alignment_on_unaligned_file_end
 
 	const u32 buf_bytes = page_bytes;
 
-	byte* const buf = static_cast<byte*>(minos::mem_reserve(buf_bytes));
+	byte* const buf = static_cast<byte*>(minos::automem_reserve(buf_bytes, buf_bytes, minos::Access::Read | minos::Access::Write));
 
 	TEST_UNEQUAL(buf, nullptr);
 
-	TEST_EQUAL(minos::mem_commit(buf, buf_bytes), true);
+	minos::mem_prepare_os_write(buf, buf_bytes);
 
 	memset(buf, 42, buf_bytes);
 
@@ -1346,7 +1148,7 @@ static void file_write_unbuffered_file_with_page_alignment_on_unaligned_file_end
 
 	minos::file_close(file);
 
-	minos::mem_unreserve(buf, buf_bytes);
+	minos::mem_release(buf, buf_bytes);
 
 	MINOS_TEST_END;
 }
@@ -3277,25 +3079,6 @@ void minos_tests() noexcept
 	TEST_MODULE_BEGIN;
 
 	prepare_minos_tests();
-
-
-	mem_reserve_succeeds_on_small_allocation();
-
-	mem_reserve_succeeds_on_small_odd_sized_allocation();
-
-	mem_reserve_succeeds_on_huge_allocation();
-
-	mem_commit_with_reserved_pointer_and_exact_size_succeeds();
-
-	mem_commit_with_reserved_pointer_and_smaller_size_succeeds();
-
-	mem_commit_with_offset_pointer_and_exact_size_succeeds();
-
-	mem_commit_with_offset_pointer_and_smaller_size_succeeds();
-
-	mem_commit_repeated_on_same_memory_succeeds();
-
-	mem_decommit_on_aligned_pointer_and_exact_size_succeeds();
 
 
 	page_bytes_returns_nonzero_power_of_two();

@@ -278,8 +278,6 @@ static constexpr u32 HOLOTYPES_LOOKUPS_INITIAL_COMMIT_COUNT = static_cast<u32>(1
 
 static constexpr u32 HOLOTYPES_VALUES_RESERVE = (static_cast<u32>(1) << 20) * sizeof(Holotype);
 
-static constexpr u32 HOLOTYPES_VALUES_COMMIT_INCREMENT_COUNT = static_cast<u32>(1) << 12;
-
 
 
 static CompositeInfo composite_info(CompositeType* composite) noexcept
@@ -1648,7 +1646,7 @@ INTERNAL void type_pool_init(CoreData* core, MemoryAllocation allocation) noexce
 
 	types->holotypes.init(dedup_lookups_memory, HOLOTYPES_LOOKUPS_INITIAL_COMMIT_COUNT, HolotypeAlloc{ core });
 
-	types->holotype_entries.init(dedup_values_memory, HOLOTYPES_VALUES_COMMIT_INCREMENT_COUNT);
+	types->holotype_entries.init(dedup_values_memory);
 
 	// Reserve simple types for use with `type_create_simple`.
 	

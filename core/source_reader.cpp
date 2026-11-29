@@ -80,15 +80,11 @@ static constexpr u32 KNOWN_FILES_BY_PATH_LOOKUP_INITIAL_COMMIT_COUNT = static_ca
 
 static constexpr u32 KNOWN_FILES_BY_PATH_VALUES_RESERVE = (static_cast<u32>(1) << 19) * alignof(SourceFileByPathEntry);
 
-static constexpr u32 KNOWN_FILES_BY_PATH_VALUES_COMMIT_INCREMENT_COUNT = (static_cast<u32>(1) << 11) * alignof(SourceFileByPathEntry);
-
 static constexpr u64 KNOWN_FILES_BY_IDENTITY_LOOKUP_RESERVE = decltype(SourceReader::known_files_by_identity)::lookups_memory_size(1 << 19);
 
 static constexpr u32 KNOWN_FILES_BY_IDENTITY_LOOKUP_INITIAL_COMMIT_COUNT = static_cast<u32>(1) << 10;
 
 static constexpr u32 KNOWN_FILES_BY_IDENTITY_VALUES_RESERVE = (static_cast<u32>(1) << 18) * sizeof(SourceFileByIdEntry);
-
-static constexpr u32 KNOWN_FILES_BY_IDENTITY_VALUES_COMMIT_INCREMENT_COUNT = static_cast<u32>(1) << 11;
 
 static constexpr u32 SOURCE_BUFFER_RESERVE = static_cast<u32>(1) << 26;
 
@@ -345,22 +341,15 @@ static Range<char8> read_source_file_content(CoreData* core, SourceFile* source_
 
 		panic("The size of the source file `%` (% bytes) is larger than the configured maximum of % bytes.\n", fileinfo.bytes, filepath, core->reader.buffer_reserve - 31);
 	}
-
-	// Only commit additional memory if the currently committed memory is too
-	// small. Doing this is not strictly necessary, but sometimes avoids a
-	// syscall.
-	if (buffer_size > core->reader.buffer_commit)
+	else if (buffer_size > core->reader.buffer_used)
 	{
-		if (!minos::mem_commit(core->reader.buffer_begin, buffer_size))
-		{
-			const Range<char8> filepath = source_file_path(core, source_file);
+		const u64 prev_buffer_size = core->reader.buffer_used;
 
-			panic("Failed to commit % bytes of memory for reading source file `%`. (0x%[|X])\n", buffer_size, filepath, minos::last_error());
-		}
+		minos::mem_prepare_os_write(core->reader.buffer_begin + prev_buffer_size, buffer_size - prev_buffer_size);
 
-		const u32 page_mask = minos::page_bytes() - 1;
+		const u64 page_mask = minos::page_bytes() - 1;
 
-		core->reader.buffer_commit = static_cast<u32>(buffer_size + page_mask) & ~page_mask;
+		core->reader.buffer_used = static_cast<u32>((buffer_size + page_mask) & ~page_mask);
 	}
 
 	u32 bytes_read;
@@ -500,11 +489,10 @@ INTERNAL void source_reader_init(CoreData* core, MemoryAllocation allocation) no
 
 	reader->known_files_by_path.init(by_path_lookup_memory, KNOWN_FILES_BY_PATH_LOOKUP_INITIAL_COMMIT_COUNT, SourceFileByPathAlloc{ core });
 	reader->known_files_by_identity.init(by_identity_lookup_memory, KNOWN_FILES_BY_IDENTITY_LOOKUP_INITIAL_COMMIT_COUNT, SourceFileByIdAlloc{ core });
-	reader->path_entries.init(by_path_values_memory, KNOWN_FILES_BY_PATH_VALUES_COMMIT_INCREMENT_COUNT);
-	reader->id_entries.init(by_identity_values_memory, KNOWN_FILES_BY_IDENTITY_VALUES_COMMIT_INCREMENT_COUNT);
+	reader->path_entries.init(by_path_values_memory);
+	reader->id_entries.init(by_identity_values_memory);
 	reader->buffer_begin = reinterpret_cast<char8*>(source_buffer_memory.begin());
 	reader->buffer_used = 0;
-	reader->buffer_commit = 0;
 	reader->buffer_reserve = static_cast<u32>(source_buffer_memory.count());
 	reader->buffer_source_file_id = SourceFileId::INVALID;
 	reader->curr_source_id_base = 1;

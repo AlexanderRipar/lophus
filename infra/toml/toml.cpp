@@ -8,10 +8,6 @@
 #include "../minos/minos.hpp"
 #include "../print/print.hpp"
 
-static constexpr u64 TOML_HEAP_RESERVE = 1 << 18;
-
-static constexpr u64 TOML_HEAP_COMMIT_INCREMENT = 1 << 12;
-
 struct CodepointBuffer
 {
 	char8 buf[4];
@@ -1176,7 +1172,7 @@ Maybe<TreeSchemaTable*> parse_toml_blob(Range<char8> blob, Range<char8> filepath
 	parser.end = blob.end();
 	parser.line_begin = blob.begin();
 	parser.line = 1;
-	parser.ts_alloc = ts_allocator_create(TOML_HEAP_RESERVE, TOML_HEAP_COMMIT_INCREMENT);
+	parser.ts_alloc = *inout_alloc;
 	parser.filepath = filepath;
 	parser.error_sink = error_sink;
 
@@ -1212,7 +1208,7 @@ Maybe<TreeSchemaTable*> parse_toml_file(Range<char8> filepath, PrintSinkHandle e
 		return toml_io_error(error_sink, filepath, "Failed to get size of TOML file (0x%[|X]).\n", minos::last_error());
 	}
 
-	void* const memory = minos::mem_reserve(file_info.bytes);
+	void* const memory = minos::automem_reserve(file_info.bytes, file_info.bytes, minos::Access::Read | minos::Access::Write);
 
 	if (memory == nullptr)
 	{
@@ -1221,20 +1217,13 @@ Maybe<TreeSchemaTable*> parse_toml_file(Range<char8> filepath, PrintSinkHandle e
 		return toml_io_error(error_sink, filepath, "Failed to reserve % bytes of memory for reading TOML file (0x%[|X]).\n", minos::last_error());
 	}
 
-	if (!minos::mem_commit(memory, file_info.bytes))
-	{
-		minos::mem_unreserve(memory, file_info.bytes);
-
-		minos::file_close(file);
-
-		return toml_io_error(error_sink, filepath, "Failed to commit % bytes of memory for reading TOML file (0x%[|X]).\n", minos::last_error());
-	}
+	minos::mem_prepare_os_write(memory, file_info.bytes);
 
 	u32 bytes_read;
 
 	if (!minos::file_read(file, MutRange<byte>{ static_cast<byte*>(memory), file_info.bytes }, 0, &bytes_read))
 	{
-		minos::mem_unreserve(memory, file_info.bytes);
+		minos::mem_release(memory, file_info.bytes);
 
 		minos::file_close(file);
 
@@ -1243,7 +1232,7 @@ Maybe<TreeSchemaTable*> parse_toml_file(Range<char8> filepath, PrintSinkHandle e
 
 	if (bytes_read != file_info.bytes)
 	{
-		minos::mem_unreserve(memory, file_info.bytes);
+		minos::mem_release(memory, file_info.bytes);
 
 		minos::file_close(file);
 
@@ -1252,7 +1241,7 @@ Maybe<TreeSchemaTable*> parse_toml_file(Range<char8> filepath, PrintSinkHandle e
 
 	const Maybe<TreeSchemaTable*> result = parse_toml_blob(Range<char8>{ static_cast<char8*>(memory), file_info.bytes }, filepath, error_sink, inout_alloc);
 
-	minos::mem_unreserve(memory, file_info.bytes);
+	minos::mem_release(memory, file_info.bytes);
 
 	minos::file_close(file);
 

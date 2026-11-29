@@ -3,8 +3,6 @@
 
 static constexpr u64 TEMP_STACK_RESERVE = 1 << 29;
 
-static constexpr u64 TEMP_STACK_COMMIT_INCREMENT = 1 << 14;
-
 INTERNAL bool temp_stack_validate_config([[maybe_unused]] const Config* config, [[maybe_unused]] PrintSinkHandle sink) noexcept
 {
 	return true;
@@ -24,7 +22,7 @@ INTERNAL void temp_stack_init(CoreData* core, MemoryAllocation allocation) noexc
 {
 	ASSERT_OR_IGNORE(allocation.ranges[0].count() == TEMP_STACK_RESERVE);
 
-	core->temp.memory.init(allocation.ranges[0], TEMP_STACK_COMMIT_INCREMENT);
+	core->temp.memory.init(allocation.ranges[0]);
 }
 
 INTERNAL void temp_stack_cleanup(CoreData* core) noexcept

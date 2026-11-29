@@ -74,9 +74,17 @@ if (WIN32)
 	set(FFI_ASM_SOURCES
 		core/ffi_native/x64_win32_perform_native_call.asm
 	)
+
+	set(MINOS_ASM_SOURCES
+		infra/minos/asm/minos_win32_x64_guard.asm
+	)
 else()
 	set(FFI_ASM_SOURCES
 		core/ffi_native/x64_sysv_perform_native_call.s
+	)
+
+	set(MINOS_ASM_SOURCES
+		infra/minos/asm/minos_linux_x64_guard.s
 	)
 endif()
 
@@ -143,9 +151,9 @@ function(prepare_executable NAME)
 endfunction()
 
 if (MONOBUILD)
-	set(LOPHUS_LIB_SOURCES monobuild.cpp ${FFI_ASM_SOURCES})
+	set(LOPHUS_LIB_SOURCES monobuild.cpp ${FFI_ASM_SOURCES} ${MINOS_ASM_SOURCES})
 else()
-	set(LOPHUS_LIB_SOURCES ${CORE_SOURCES} ${DIAG_SOURCES} ${INFRA_SOURCES} ${FFI_ASM_SOURCES})
+	set(LOPHUS_LIB_SOURCES ${CORE_SOURCES} ${DIAG_SOURCES} ${INFRA_SOURCES} ${FFI_ASM_SOURCES} ${MINOS_ASM_SOURCES})
 endif()
 
 prepare_object_library(lophus-lib ${LOPHUS_LIB_SOURCES})

@@ -287,19 +287,19 @@ INTERNAL void ast_pool_init(CoreData* core, MemoryAllocation allocation) noexcep
 
 	AstPool* const asts = &core->asts;
 
-	asts->nodes.init(allocation.ranges[0].mut_subrange(0, NODES_RESERVE_SIZE), static_cast<u32>(1) << 18);
+	asts->nodes.init(allocation.ranges[0].mut_subrange(0, NODES_RESERVE_SIZE));
 
-	asts->attachment_lists.init(allocation.ranges[0].mut_subrange(NODES_RESERVE_SIZE, ATTACHMENT_LISTS_RESERVE_SIZE), static_cast<u32>(1) << 14);
+	asts->attachment_lists.init(allocation.ranges[0].mut_subrange(NODES_RESERVE_SIZE, ATTACHMENT_LISTS_RESERVE_SIZE));
 
 	u64 offset = 0;
 
-	asts->sources.init(allocation.ranges[1].mut_subrange(offset, SOURCES_RESERVE_SIZE), static_cast<u32>(1) << 18);
+	asts->sources.init(allocation.ranges[1].mut_subrange(offset, SOURCES_RESERVE_SIZE));
 	offset += SOURCES_RESERVE_SIZE;
 
-	asts->node_builder.init(allocation.ranges[1].mut_subrange(offset, NODE_BUILDER_RESERVE_SIZE), static_cast<u32>(1) << 16);
+	asts->node_builder.init(allocation.ranges[1].mut_subrange(offset, NODE_BUILDER_RESERVE_SIZE));
 	offset += NODE_BUILDER_RESERVE_SIZE;
 
-	asts->source_builder.init(allocation.ranges[1].mut_subrange(offset, SOURCE_BUILDER_RESERVE_SIZE), static_cast<u32>(1) << 16);
+	asts->source_builder.init(allocation.ranges[1].mut_subrange(offset, SOURCE_BUILDER_RESERVE_SIZE));
 	offset += SOURCE_BUILDER_RESERVE_SIZE;
 
 	ASSERT_OR_IGNORE(allocation.ranges[1].count() == offset);

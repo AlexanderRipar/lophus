@@ -346,8 +346,6 @@ struct SourceReader
 
 	u32 buffer_used;
 
-	u32 buffer_commit;
-
 	u32 buffer_reserve;
 
 	SourceFileId buffer_source_file_id;
@@ -424,11 +422,7 @@ struct CompHeap
 
 	u64 used;
 
-	u64 commit;
-
 	u64 reserve;
-
-	u64 commit_increment;
 
 	u64* leak_bitmap;
 
@@ -563,6 +557,8 @@ struct CoreData
 	Typechecker typecheck;
 
 	CoreMemoryLayout memory_layout;
+
+	Maybe<minos::AccessViolationContHandle> access_violation_handler;
 };
 
 #endif // CORE_STRUCTURE_INCLUDE_GUARD

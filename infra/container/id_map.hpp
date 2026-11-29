@@ -124,10 +124,7 @@ private:
 
 		const u32 lookups_size = m_lookup_commit * sizeof(*m_lookups);
 
-		if (!minos::mem_commit(reinterpret_cast<byte*>(m_lookups) + lookups_size, lookups_size))
-			panic("Could not commit additional memory for IdMap lookups and offsets (0x%[|X])\n", minos::last_error());
-
-		memset(m_lookups, 0, m_lookup_commit * sizeof(*m_lookups));
+		memset(m_lookups, 0, lookups_size);
 
 		m_lookup_commit *= 2;
 
@@ -285,11 +282,6 @@ public:
 		ASSERT_OR_IGNORE(lookup_memory.count() / sizeof(*m_lookups) >= lookup_commit);
 
 		ASSERT_OR_IGNORE(is_pow2(lookup_commit));
-
-		const u64 lookup_commit_bytes = static_cast<u64>(lookup_commit) * sizeof(*m_lookups);
-
-		if (!minos::mem_commit(lookup_memory.begin(), lookup_commit_bytes))
-			panic("Could not commit initial % bytes of memory for IdMap lookups and offsets (0x%[|X])\n", lookup_commit_bytes, minos::last_error());
 
 		m_lookups = reinterpret_cast<LookupEntry*>(lookup_memory.begin());
 		m_lookup_used = 0;

@@ -201,7 +201,7 @@ static void run_integration_test(Range<char8> filepath) noexcept
 
 	TEST_BEGIN_NAMED(filepath);
 
-	TreeSchemaAllocator ts_alloc = ts_allocator_create(4096, 4096);
+	TreeSchemaAllocator ts_alloc = ts_allocator_create(4096);
 
 	const Config config = dummy_config(filepath, is_some(expectation.error), &ts_alloc);
 

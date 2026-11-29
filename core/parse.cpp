@@ -13,8 +13,9 @@
 #include <csetjmp>
 #include <errno.h>
 
+static constexpr u32 TOKENS_RESERVE = 1 << 23;
+
 static constexpr u32 MAX_STRING_LITERAL_BYTES = 4096;
-static constexpr u32 TOKEN_RESERVE = 1 << 24;
 
 enum class Token : u8
 {
@@ -2991,7 +2992,7 @@ INTERNAL MemoryRequirements parser_memory_requirements([[maybe_unused]] const Co
 {
 	MemoryRequirements reqs;
 	reqs.count = 3;
-	reqs.ranges[0].size = TOKEN_RESERVE;
+	reqs.ranges[0].size = TOKENS_RESERVE;
 	reqs.ranges[0].max_offset = UINT64_MAX;
 
 	reqs.ranges[1].size = 1 << 16;
@@ -3010,9 +3011,9 @@ INTERNAL void parser_init(CoreData* core, [[maybe_unused]] MemoryAllocation allo
 	parser->u8_type_id = type_create_numeric(core, TypeTag::Integer, NumericType{ 8, false });
 	parser->suppress_errors = false;
 
-	parser->tokens.init(allocation.ranges[0], 1 << 16);
-	parser->tokens.init(allocation.ranges[1], 1 << 16);
-	parser->tokens.init(allocation.ranges[2], 1 << 16);
+	parser->tokens.init(allocation.ranges[0]);
+	parser->tokens.init(allocation.ranges[1]);
+	parser->tokens.init(allocation.ranges[2]);
 	parser->current_token = 0;
 	parser->current_start_pos = 0;
 	parser->current_end_pos = 0;

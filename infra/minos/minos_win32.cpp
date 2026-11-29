@@ -56,7 +56,555 @@
 
 static constexpr u32 MAX_COMMAND_LINE_CHARS = 32767;
 
+static constexpr u32 MAX_AUTO_MEMORY_REGIONS = 128;
+
+static constexpr u64 AUTO_MEMORY_COMMIT_INCREMENT = 131072;
+
+static constexpr u64 MAX_AUTO_MEMORY_GUARDS = 4;
+
+struct AutoMemoryGuardContext
+{
+	u64 caller_rip;
+
+	u64 rbx;
+	u64 rbp;
+	u64 rdi;
+	u64 rsi;
+	u64 rsp;
+	u64 r12;
+	u64 r13;
+	u64 r14;
+	u64 r15;
+
+	M128A xmm6;
+	M128A xmm7;
+	M128A xmm8;
+	M128A xmm9;
+	M128A xmm10;
+	M128A xmm11;
+	M128A xmm12;
+	M128A xmm13;
+	M128A xmm14;
+	M128A xmm15;
+
+	u32 mxcsr;
+};
+
+struct AutoMemoryGuardRegion
+{
+	void* begin;
+
+	u64 size: 56;
+
+	u64 context_index;
+};
+
+struct AutoMemoryInfo
+{
+	SRWLOCK lock;
+
+	u32 used;
+
+	u32 guard_used;
+
+	void* begins[MAX_AUTO_MEMORY_REGIONS];
+
+	void* ends[MAX_AUTO_MEMORY_REGIONS];
+
+	minos::Access accesses[MAX_AUTO_MEMORY_REGIONS];
+
+	void* handler;
+
+	AutoMemoryGuardRegion guard_regions[MAX_AUTO_MEMORY_GUARDS];
+
+	AutoMemoryGuardContext guard_contexts[MAX_AUTO_MEMORY_GUARDS];
+};
+
+struct AutoMemoryRegion
+{
+	// -1 if the region does not intersect automatic memory.
+	// -2 if the intersection is partial.
+	s64 begin_index;
+
+	s64 end_index;
+
+	void* begin;
+
+	void* end;
+};
+
+// This is assumed by minos_win32_x64_guard.asm
+static_assert(sizeof(AutoMemoryGuardContext) == 256);
+
 std::atomic<HANDLE> g_job;
+
+AutoMemoryInfo g_auto_memory;
+
+extern "C"
+{
+	AutoMemoryInfo* minos_auto_memory_get_info()
+	{
+		return &g_auto_memory;
+	}
+
+	AutoMemoryGuardContext* minos_auto_memory_set_access_violation_cont_helper(void* begin, u64 size, minos::AccessViolationContHandle* out, AutoMemoryInfo* auto_memory)
+	{
+		// Align begin and end to page boundaries - begin down, end (begin + size)
+		// up.
+
+		const u64 page_mask = minos::page_bytes() - 1;
+
+		void* const end = reinterpret_cast<void*>((reinterpret_cast<u64>(begin) + size + page_mask) & ~page_mask);
+
+		begin = reinterpret_cast<void*>(reinterpret_cast<u64>(begin) & ~page_mask);
+
+		ASSERT_OR_IGNORE(begin != nullptr);
+
+		AcquireSRWLockExclusive(&auto_memory->lock);
+
+		const s64 region_index = auto_memory->guard_used;
+
+		if (region_index == MAX_AUTO_MEMORY_GUARDS)
+			panic("Tried installing more than the supported maximum of % access violation continuation handlers.\n", MAX_AUTO_MEMORY_GUARDS);
+
+		auto_memory->guard_used = static_cast<u32>(region_index + 1);
+
+		s64 context_index = -1;
+
+		for (s64 i = 0; i != static_cast<s64>(MAX_AUTO_MEMORY_GUARDS); ++i)
+		{
+			if (auto_memory->guard_contexts[i].caller_rip == 0)
+			{
+				context_index = i;
+
+				break;
+			}
+		}
+
+		ASSERT_OR_IGNORE(context_index >= 0);
+
+		*out = static_cast<minos::AccessViolationContHandle>(context_index + 1);
+
+		AutoMemoryGuardRegion* const region = auto_memory->guard_regions + region_index;
+
+		static_assert(MAX_AUTO_MEMORY_GUARDS <= UINT8_MAX);
+
+		region->begin = begin;
+		region->size = static_cast<byte*>(end) - static_cast<byte*>(begin);
+		region->context_index = static_cast<u8>(context_index);
+
+		AutoMemoryGuardContext* const context = auto_memory->guard_contexts + context_index;
+
+		// Return while still holding g_auto_memory.lock exclusively. This gets
+		// freed by the asm caller after doing some shenanigans.
+		return context;
+	}
+}
+
+static s64 auto_memory_find_guard(const AutoMemoryInfo* auto_memory, void* ptr) noexcept
+{
+	const s64 used = static_cast<s64>(auto_memory->guard_used);
+
+	for (u64 i = used; i >= 0; --i)
+	{
+		void* const begin = auto_memory->guard_regions[i].begin;
+
+		void* const end = static_cast<byte*>(begin) + auto_memory->guard_regions[i].size;
+
+		if (begin <= ptr && end > ptr)
+			return static_cast<s64>(i);
+	}
+
+	return -1;
+}
+
+static s64 auto_memory_find_index(const AutoMemoryInfo* auto_memory, void* begin) noexcept
+{
+	s64 lo = 0;
+
+	s64 hi = static_cast<s64>(auto_memory->used) - 1;
+
+	s64 match = -1;
+
+	while (lo <= hi)
+	{
+		const s64 mid = (lo + hi) >> 1;
+
+		void* const curr_begin = auto_memory->begins[mid];
+
+		if (curr_begin <= begin)
+		{
+			lo = mid + 1;
+
+			match = mid;
+		}
+		else
+		{
+			hi = mid - 1;
+		}
+	}
+
+	ASSERT_OR_IGNORE((match == -1 && (auto_memory->used == 0 || begin < auto_memory->begins[0])) || (auto_memory->begins[match] <= begin && (match == auto_memory->used - 1 || auto_memory->begins[match + 1] > begin)));
+
+	return match;
+}
+
+static AutoMemoryRegion auto_memory_find_region(const AutoMemoryInfo* auto_memory, void* begin, u64 size) noexcept
+{
+	const s64 begin_index = auto_memory_find_index(auto_memory, begin);
+
+	void* const end = static_cast<byte*>(begin) + size;
+
+	if (begin_index < 0)
+		return AutoMemoryRegion{ -1, 0, nullptr, nullptr };
+
+	const s64 used = static_cast<s64>(auto_memory->used);
+
+	s64 end_index = begin_index + 1;
+
+	while (end_index != used && auto_memory->begins[end_index] < end)
+	{
+		// We only consider contiguous runs of memory regions.
+		if (auto_memory->begins[end_index] != auto_memory->ends[end_index - 1])
+			return AutoMemoryRegion{ -2, 0, nullptr, nullptr };
+
+		end_index += 1;
+	}
+
+	if (auto_memory->ends[end_index - 1] < end)
+		return AutoMemoryRegion{ -2, 0, nullptr, nullptr };
+
+	return AutoMemoryRegion{ begin_index, end_index, auto_memory->begins[begin_index], auto_memory->ends[end_index - 1] };
+}
+
+static void auto_memory_add_region(void* begin, u64 size, minos::Access access) noexcept
+{
+	AutoMemoryInfo* const auto_memory = &g_auto_memory;
+
+	AcquireSRWLockExclusive(&auto_memory->lock);
+
+	if (auto_memory->used == MAX_AUTO_MEMORY_REGIONS)
+		panic("Exceeded maximum of % automatically committed memory regions.\n", MAX_AUTO_MEMORY_REGIONS);
+
+	const s64 insertion_index = auto_memory_find_index(auto_memory, begin) + 1;
+
+	const s64 used = static_cast<s64>(auto_memory->used);
+
+	for (s64 i = used; i != insertion_index; --i)
+	{
+		auto_memory->begins[i] = auto_memory->begins[i - 1];
+		auto_memory->ends[i] = auto_memory->ends[i - 1];
+		auto_memory->accesses[i] = auto_memory->accesses[i - 1];
+	}
+
+	auto_memory->begins[insertion_index] = begin;
+	auto_memory->ends[insertion_index] = static_cast<byte*>(begin) + size;
+	auto_memory->accesses[insertion_index] = access;
+
+	auto_memory->used = static_cast<u32>(used + 1);
+
+	ReleaseSRWLockExclusive(&auto_memory->lock);
+}
+
+static void auto_memory_remove_region(void* begin, u64 size) noexcept
+{
+	AutoMemoryInfo* const auto_memory = &g_auto_memory;
+
+	void* const end = static_cast<byte*>(begin) + size;
+
+	AcquireSRWLockExclusive(&auto_memory->lock);
+
+	const s64 used = static_cast<s64>(auto_memory->used);
+
+	const AutoMemoryRegion removed = auto_memory_find_region(auto_memory, begin, size);
+
+	// If the end of the last freed region is not in the same page as
+	// `ptr + size`, the requested removal was invalid.
+	if (removed.begin_index < 0 || removed.end > static_cast<byte*>(end) + minos::page_bytes())
+		panic("Tried removing invalid automatically committed memory region.\n");
+
+	const s64 removal_count = removed.end_index - removed.begin_index;
+
+	for (s64 i = removed.end_index; i != used; ++i)
+	{
+		auto_memory->begins[i - removal_count] = auto_memory->begins[i];
+		auto_memory->ends[i - removal_count] = auto_memory->ends[i];
+		auto_memory->accesses[i - removal_count] = auto_memory->accesses[i];
+	}
+
+	auto_memory->used = static_cast<u32>(used - removal_count);
+
+	ReleaseSRWLockExclusive(&auto_memory->lock);
+}
+
+static void auto_memory_create_subregion(void* begin, u64 size, minos::Access access) noexcept
+{
+	AutoMemoryInfo* const auto_memory = &g_auto_memory;
+
+	const u64 page_mask = minos::page_bytes() - 1;
+
+	// Align begin and size to page granularity.
+
+	void* end = reinterpret_cast<void*>(reinterpret_cast<u64>(static_cast<byte*>(begin) + size + page_mask) & ~page_mask);
+
+	begin = reinterpret_cast<void*>(reinterpret_cast<u64>(begin) & ~page_mask);
+
+	// Start merging and splitting and hacking and slicing and dicing.
+
+	AcquireSRWLockExclusive(&auto_memory->lock);
+
+	const s64 used = static_cast<s64>(auto_memory->used);
+
+	AutoMemoryRegion changed = auto_memory_find_region(auto_memory, begin, size);
+
+	if (changed.begin_index < 0)
+		panic("Tried changing access to invalid automatically committed memory.\n");
+
+	// If the first region we cut has the same access rights, we merge with its
+	// beginning.
+	if (auto_memory->accesses[changed.begin_index] == access)
+		begin = auto_memory->begins[changed.begin_index];
+
+	// Same for the end.
+	if (auto_memory->accesses[changed.end_index - 1] == access)
+		end = auto_memory->ends[changed.end_index - 1];
+
+	// If the region just before the first exists, touches the beginning of the
+	// subregion and has the same access rights, we merge that in as well.
+	if (changed.begin_index != 0 && auto_memory->ends[changed.begin_index - 1] == begin && auto_memory->accesses[changed.begin_index - 1] == access)
+	{
+		begin = auto_memory->begins[changed.begin_index - 1];
+
+		changed.begin_index -= 1;
+	}
+
+	// Same for the region just after the last.
+	if (changed.end_index != used && auto_memory->begins[changed.end_index] == end && auto_memory->accesses[changed.end_index] == access)
+	{
+		end = auto_memory->ends[changed.end_index];
+
+		changed.end_index += 1;
+	}
+
+	changed.begin = auto_memory->begins[changed.begin_index];
+
+	changed.end = auto_memory->ends[changed.end_index - 1];
+
+	const minos::Access changed_begin_access = auto_memory->accesses[changed.begin_index];
+
+	const minos::Access changed_end_access = auto_memory->accesses[changed.end_index - 1];
+
+	s64 diff = 1 - (changed.end_index - changed.begin_index);
+
+	const bool preserve_cut_begin = begin != changed.begin;
+
+	if (preserve_cut_begin)
+		diff += 1;
+
+	const bool preserve_cut_end = end != changed.end;
+
+	if (preserve_cut_end)
+		diff += 1;
+
+	// Copy everything above the changed region(s) into the right place.
+	if (diff <= 0)
+	{
+		for (s64 i = changed.end_index; i != used; ++i)
+		{
+			ASSERT_OR_IGNORE(i < used);
+
+			auto_memory->begins[i] = auto_memory->begins[i - diff];
+			auto_memory->ends[i] = auto_memory->ends[i - diff];
+			auto_memory->accesses[i] = auto_memory->accesses[i - diff];
+		}
+	}
+	else
+	{
+		for (s64 i = used - 1; i >= changed.end_index; --i)
+		{
+			auto_memory->begins[i + diff] = auto_memory->begins[i];
+			auto_memory->ends[i + diff] = auto_memory->ends[i];
+			auto_memory->accesses[i + diff] = auto_memory->accesses[i];
+		}
+	}
+
+	if (preserve_cut_begin)
+	{
+		auto_memory->begins[changed.begin_index] = changed.begin;
+		auto_memory->ends[changed.begin_index] = begin;
+		auto_memory->accesses[changed.begin_index] = changed_begin_access;
+
+		changed.begin_index += 1;
+	}
+
+	auto_memory->begins[changed.begin_index] = begin;
+	auto_memory->ends[changed.begin_index] = end;
+	auto_memory->accesses[changed.begin_index] = access;
+
+	if (preserve_cut_end)
+	{
+		changed.begin_index += 1;
+
+		auto_memory->begins[changed.begin_index] = end;
+		auto_memory->ends[changed.begin_index] = changed.end;
+		auto_memory->accesses[changed.begin_index] = changed_end_access;
+	}
+
+	ASSERT_OR_IGNORE(used + diff > 0);
+
+	for (s64 i = 0; i < used - 1; ++i)
+	{
+		ASSERT_OR_IGNORE(auto_memory->begins[i] < auto_memory->begins[i + 1]);
+
+		ASSERT_OR_IGNORE(auto_memory->ends[i] < auto_memory->ends[i + 1]);
+
+		ASSERT_OR_IGNORE(auto_memory->begins[i] < auto_memory->ends[i]);
+	}
+
+	g_auto_memory.used = static_cast<u32>(used + diff);
+
+	ReleaseSRWLockExclusive(&auto_memory->lock);
+}
+
+static DWORD auto_memory_native_access(minos::Access access) noexcept
+{
+	static constexpr DWORD MAPPED[] = {
+		PAGE_NOACCESS,
+		PAGE_READONLY,
+		PAGE_READWRITE,
+		PAGE_READWRITE,
+		PAGE_EXECUTE,
+		PAGE_EXECUTE_READ,
+		PAGE_EXECUTE_READWRITE,
+		PAGE_EXECUTE_READWRITE,
+	};
+
+	const u8 ordinal = static_cast<u8>(access);
+
+	if (ordinal >= array_count(MAPPED))
+		panic("Supplied invalid access mask to minos::automem function.\n");
+
+	return MAPPED[ordinal];
+}
+
+static LONG auto_memory_exception_handler(_EXCEPTION_POINTERS* info) noexcept
+{
+	const EXCEPTION_RECORD* const record = info->ExceptionRecord;
+
+	if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+		return EXCEPTION_CONTINUE_SEARCH;
+
+	ASSERT_OR_IGNORE(record->NumberParameters == 2);
+
+	const ULONG_PTR access_type = record->ExceptionInformation[0];
+
+	// An access type of 8 indicates a Data Execution Prevention Fault. Let
+	// that fly through and doom us all :^)
+	if (access_type == 8)
+		return EXCEPTION_CONTINUE_SEARCH;
+
+	ASSERT_OR_IGNORE(access_type == 0 || access_type == 1);
+
+	const bool is_write = access_type == 1;
+
+	void* const ptr = reinterpret_cast<void*>(record->ExceptionInformation[1]);
+
+	AutoMemoryInfo* const auto_memory = &g_auto_memory;
+
+	AcquireSRWLockShared(&auto_memory->lock);
+
+	const s64 affected_index = auto_memory_find_index(auto_memory, ptr);
+
+	if (affected_index < 0)
+	{
+		ReleaseSRWLockShared(&auto_memory->lock);
+
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
+
+	void* const begin = auto_memory->begins[affected_index];
+
+	ASSERT_OR_IGNORE(begin <= ptr);
+
+	void* const end = auto_memory->ends[affected_index];
+
+	const minos::Access access = static_cast<minos::Access>(auto_memory->accesses[affected_index]);
+
+	if (end <= ptr)
+	{
+		ReleaseSRWLockShared(&auto_memory->lock);
+
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
+
+	// We can't do anything about a disallowed access to a memory region set as
+	// non-writable or non-readable.
+	// If there is an active auto memory guard, we continue execution there.
+	// Otherwise, we let the exception blow up the process or get handled by
+	// someone else.
+	if ((is_write && (access & minos::Access::Write) == minos::Access::None) || access == minos::Access::None)
+	{
+		const s64 guard_index = auto_memory_find_guard(auto_memory, ptr);
+
+		if (guard_index < 0)
+		{
+			ReleaseSRWLockShared(&auto_memory->lock);
+
+			return EXCEPTION_CONTINUE_SEARCH;
+		}
+
+		const AutoMemoryGuardContext* const src = auto_memory->guard_contexts + guard_index;
+
+		CONTEXT* const dst = info->ContextRecord;
+
+		dst->Rip = src->caller_rip;
+		dst->Rax = reinterpret_cast<DWORD64>(ptr);
+
+		dst->Rbx = src->rbx;
+		dst->Rbp = src->rbp;
+		dst->Rdi = src->rdi;
+		dst->Rsi = src->rsi;
+		dst->Rsp = src->rsp;
+		dst->R12 = src->r12;
+		dst->R13 = src->r13;
+		dst->R14 = src->r14;
+		dst->R15 = src->r15;
+		
+		dst->Xmm6 = src->xmm6;
+		dst->Xmm7 = src->xmm7;
+		dst->Xmm8 = src->xmm8;
+		dst->Xmm9 = src->xmm9;
+		dst->Xmm10 = src->xmm10;
+		dst->Xmm11 = src->xmm11;
+		dst->Xmm12 = src->xmm12;
+		dst->Xmm13 = src->xmm13;
+		dst->Xmm14 = src->xmm14;
+		dst->Xmm15 = src->xmm15;
+
+		dst->MxCsr = src->mxcsr;
+
+		ReleaseSRWLockShared(&auto_memory->lock);
+
+		return EXCEPTION_CONTINUE_EXECUTION;
+	}
+
+	ReleaseSRWLockShared(&auto_memory->lock);
+
+	const u64 aligned_offset = (static_cast<const byte*>(ptr) - static_cast<byte*>(begin)) & ~(AUTO_MEMORY_COMMIT_INCREMENT - 1);
+
+	void* const commit_begin = static_cast<byte*>(begin) + aligned_offset;
+
+	const u64 commit_size = static_cast<byte*>(commit_begin) + AUTO_MEMORY_COMMIT_INCREMENT > end
+		? static_cast<const byte*>(end) - static_cast<byte*>(commit_begin)
+		: AUTO_MEMORY_COMMIT_INCREMENT;
+
+	const DWORD native_access = auto_memory_native_access(access);
+
+	if (VirtualAlloc(commit_begin, commit_size, MEM_COMMIT, native_access) == nullptr)
+		panic("`VirtualAlloc(MEM_COMMIT)` failed while trying to commit automatically committed memory region (0x%[|X]).\n", minos::last_error());
+
+	return EXCEPTION_CONTINUE_EXECUTION;
+}
 
 template<typename Handle>
 static HANDLE as_native_handle(Handle h) noexcept
@@ -175,12 +723,20 @@ static bool is_relative_path(Range<char8> path) noexcept
 
 void minos::init() noexcept
 {
-	// No-op
+	void* const handler = AddVectoredExceptionHandler(true, &auto_memory_exception_handler);
+
+	if (handler == nullptr)
+		panic("Failed to add exception handler for auto memory regions (0x%[|X]).\n", minos::last_error());
+
+	g_auto_memory.lock = SRWLOCK_INIT;
+	g_auto_memory.used = 0;
+	g_auto_memory.handler = handler;
 }
 
 void minos::deinit() noexcept
 {
-	// No-op
+	if (RemoveVectoredExceptionHandler(g_auto_memory.handler) == 0)
+		panic("Failed to remove exception handler for auto memory regions (0x%[|X]).\n", minos::last_error());
 }
 
 u32 minos::last_error() noexcept
@@ -188,31 +744,156 @@ u32 minos::last_error() noexcept
 	return GetLastError();
 }
 
-void* minos::mem_reserve(u64 bytes) noexcept
+void* minos::automem_reserve(u64 size, u64 initial_commit_size, Access access) noexcept
 {
-	return VirtualAlloc(nullptr, bytes, MEM_RESERVE, PAGE_READWRITE);
+	void* begin;
+
+	const DWORD native_access = auto_memory_native_access(access);
+
+	// Allocate an extra page to prevent overruns into an adjacent allocation.
+	const u32 page_size = page_bytes();
+
+	if (size == initial_commit_size)
+	{
+		begin = VirtualAlloc(nullptr, size + page_size, MEM_RESERVE | MEM_COMMIT, native_access);
+	}
+	else
+	{
+		begin = VirtualAlloc(nullptr, size + page_size, MEM_RESERVE, native_access);
+
+		if (begin != nullptr && initial_commit_size != 0)
+		{
+			u64 rounded_commit = (initial_commit_size + AUTO_MEMORY_COMMIT_INCREMENT - 1) & ~(AUTO_MEMORY_COMMIT_INCREMENT - 1);
+
+			if (rounded_commit > size)
+				rounded_commit = size;
+
+			if (VirtualAlloc(begin, rounded_commit, MEM_COMMIT, native_access) == nullptr)
+			{
+				const DWORD commit_error = GetLastError();
+
+				if (!VirtualFree(begin, 0, MEM_RELEASE))
+					panic("`VirtualFree(MEM_RELEASE)` after failed `VirtualAlloc(MEM_COMMIT)` failed (0x%[|X]).\n", last_error());
+
+				SetLastError(commit_error);
+
+				return nullptr;
+			}
+		}
+	}
+
+	if (begin == nullptr)
+		return nullptr;
+
+	auto_memory_add_region(begin, size, access);
+
+	return begin;
 }
 
-bool minos::mem_commit(void* ptr, u64 bytes) noexcept
+void minos::mem_release(void* begin, u64 size) noexcept
 {
-	return VirtualAlloc(ptr, bytes, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+	auto_memory_remove_region(begin, size);
+
+	if (!VirtualFree(begin, 0, MEM_RELEASE))
+		panic("`VirtualFree(MEM_RELEASE)` failed (0x%[|X]).\n", last_error());
 }
 
-void minos::mem_unreserve(void* ptr, [[maybe_unused]] u64 bytes) noexcept
+// minos::mem_set_access_violation_cont is implemented in minos_win32_x64_guard.asm
+
+void minos::mem_remove_access_violation_cont(AccessViolationContHandle handle) noexcept
 {
-	if (VirtualFree(ptr, 0, MEM_RELEASE) == 0)
-		panic("VirtualFree(MEM_RELEASE) failed (0x%[|X])\n", last_error());
+	AutoMemoryInfo* const auto_memory = &g_auto_memory;
+
+	AcquireSRWLockExclusive(&auto_memory->lock);
+
+	const u32 removed_context_index = static_cast<u32>(handle) - 1;
+
+	ASSERT_OR_IGNORE(removed_context_index < MAX_AUTO_MEMORY_GUARDS);
+
+	ASSERT_OR_IGNORE(auto_memory->guard_contexts[removed_context_index].caller_rip != 0);
+
+	auto_memory->guard_contexts[removed_context_index].caller_rip = 0;
+
+	const u32 used = auto_memory->guard_used;
+
+	s64 region_index = -1;
+
+	for (u32 i = 0; i != used; ++i)
+	{
+		if (auto_memory->guard_regions[i].context_index == removed_context_index)
+		{
+			region_index = static_cast<s64>(i);
+
+			break;
+		}
+	}
+
+	if (region_index < 0)
+		panic("Tried to remove nonexistent access violation continuation handler.\n");
+
+	auto_memory->guard_used = static_cast<u32>(region_index);
+
+	// Remove all guards that have been installed after the removed one. This
+	// is necessary in case we jumped over some during a continuation, in which
+	// case we obviously couldn't remove them normally.
+	for (u32 i = static_cast<u32>(region_index + 1); i != used; ++i)
+	{
+		const u64 context_index = auto_memory->guard_regions[i].context_index;
+
+		auto_memory->guard_regions[i].begin = nullptr;
+
+		auto_memory->guard_contexts[context_index].caller_rip = 0;
+	}
+
+	ReleaseSRWLockExclusive(&auto_memory->lock);
 }
 
-void minos::mem_decommit(void* ptr, u64 bytes) noexcept
+void minos::mem_set_access(void* begin, u64 size, Access access) noexcept
 {
-	ASSERT_OR_IGNORE((reinterpret_cast<u64>(ptr) & (page_bytes() - 1)) == 0);
+	auto_memory_create_subregion(begin, size, access);
+}
 
-	ASSERT_OR_IGNORE((bytes & (page_bytes() - 1)) == 0);
-
-	if (VirtualFree(ptr, bytes, MEM_DECOMMIT) == 0)
+void minos::mem_reset(void* begin, u64 size) noexcept
+{
+	if (!VirtualFree(begin, size, MEM_DECOMMIT))
 		panic("VirtualFree(MEM_DECOMMIT) failed (0x%[|X])\n", last_error());
 }
+
+void minos::mem_prepare_os_write(void* begin, u64 size) noexcept
+{
+	AutoMemoryInfo* const auto_memory = &g_auto_memory;
+
+	void* const end = static_cast<byte*>(begin) + size;
+
+	AcquireSRWLockShared(&auto_memory->lock);
+
+	const AutoMemoryRegion range = auto_memory_find_region(auto_memory, begin, size);
+
+	if (range.begin_index < 0)
+		panic("Tried preparing invalid automatically committed memory as a read buffer.\n");
+
+	for (s64 i = range.begin_index; i != range.end_index; ++i)
+	{
+		void* const region_begin = auto_memory->begins[i];
+
+		void* const region_end = auto_memory->ends[i];
+
+		void* const access_begin = region_begin > begin ? region_begin : begin;
+
+		void* const access_end = region_end < end ? region_end : end;
+
+		const u64 commit_size = static_cast<byte*>(access_end) - static_cast<byte*>(access_begin);
+
+		const DWORD region_native_access = auto_memory_native_access(auto_memory->accesses[i]);
+
+		if (VirtualAlloc(access_begin, commit_size, MEM_COMMIT, region_native_access) == nullptr)
+			panic("`VirtualAlloc(MEM_COMMIT)` failed (0x%[|X]).\n", minos::last_error());
+	}
+
+	ReleaseSRWLockShared(&auto_memory->lock);
+}
+
+
 
 u32 minos::page_bytes() noexcept
 {
@@ -500,22 +1181,13 @@ bool minos::file_read(FileHandle handle, MutRange<byte> buffer, u64 offset, u32*
 	overlapped.offset = offset;
 
 	if (ReadFile(as_native_handle(handle), buffer.begin(), bytes_to_read, &bytes_read, reinterpret_cast<OVERLAPPED*>(&overlapped)))
-	{
 		*out_bytes_read = bytes_read;
-
-		return true;
-	}
 	else if (GetLastError() == ERROR_HANDLE_EOF)
-	{
 		*out_bytes_read = 0;
-
-		return true;
-	}
 	else
-	{
 		return false;
-	}
 
+	return true;
 }
 
 bool minos::file_read_async(FileHandle handle, MutRange<byte> buffer, Overlapped* overlapped) noexcept
@@ -814,17 +1486,10 @@ bool minos::process_create(Range<char8> exe_path, Range<Range<char8>> command_li
 	                      + (MAX_COMMAND_LINE_CHARS + 1) * sizeof(char16)
 						  + working_directory_16_chars * sizeof(char16);
 
-	void* const command_line_buffer = mem_reserve(total_bytes);
+	void* const command_line_buffer = automem_reserve(total_bytes, total_bytes, minos::Access::Read | minos::Access::Write);
 
 	if (command_line_buffer == nullptr)
 		return false;
-
-	if (!mem_commit(command_line_buffer, total_bytes))
-	{
-		mem_unreserve(command_line_buffer, total_bytes);
-
-		return false;
-	}
 
 	char16* const command_line_16 = static_cast<char16*>(command_line_buffer);
 
@@ -836,14 +1501,14 @@ bool minos::process_create(Range<char8> exe_path, Range<Range<char8>> command_li
 	{
 		if (!InitializeProcThreadAttributeList(attribute_list, 1, 0, &proc_thread_attribute_list_bytes))
 		{
-			mem_unreserve(command_line_buffer, total_bytes);
+			mem_release(command_line_buffer, total_bytes);
 
 			return false;
 		}
 
 		if (!UpdateProcThreadAttribute(attribute_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, const_cast<GenericHandle*>(inherited_handles.begin()), inherited_handles.count() * sizeof(GenericHandle), nullptr, nullptr))
 		{
-			mem_unreserve(command_line_buffer, total_bytes);
+			mem_release(command_line_buffer, total_bytes);
 
 			return false;
 		}
@@ -853,7 +1518,7 @@ bool minos::process_create(Range<char8> exe_path, Range<Range<char8>> command_li
 	{
 		if (static_cast<u32>(MultiByteToWideChar(CP_UTF8, 0, working_directory.begin(), static_cast<s32>(working_directory.count()), working_directory_16, working_directory_16_chars - 1)) != working_directory_16_chars - 1)
 		{
-			mem_unreserve(command_line_buffer, total_bytes);
+			mem_release(command_line_buffer, total_bytes);
 
 			return false;
 		}
@@ -871,7 +1536,7 @@ bool minos::process_create(Range<char8> exe_path, Range<Range<char8>> command_li
 
 		if (exe_path_utf16_chars == array_count(exe_path_utf16))
 		{
-			mem_unreserve(command_line_buffer, total_bytes);
+			mem_release(command_line_buffer, total_bytes);
 
 			return false;
 		}
@@ -880,7 +1545,7 @@ bool minos::process_create(Range<char8> exe_path, Range<Range<char8>> command_li
 	{
 		if (!map_path(exe_path, MutRange{ exe_path_utf16 }, &exe_path_utf16_chars))
 		{
-			mem_unreserve(command_line_buffer, total_bytes);
+			mem_release(command_line_buffer, total_bytes);
 
 			return false;
 		}
@@ -888,7 +1553,7 @@ bool minos::process_create(Range<char8> exe_path, Range<Range<char8>> command_li
 
 	if (!construct_command_line({ command_line_16, MAX_COMMAND_LINE_CHARS + 1 }, Range{ exe_path_utf16, exe_path_utf16_chars }, command_line))
 	{
-		mem_unreserve(command_line_buffer, total_bytes);
+		mem_release(command_line_buffer, total_bytes);
 
 		return false;
 	}
@@ -899,7 +1564,7 @@ bool minos::process_create(Range<char8> exe_path, Range<Range<char8>> command_li
 
 	const bool success = CreateProcessW(nullptr, command_line_16, &security_attributes, nullptr, inherited_handles.count() != 0, CREATE_SUSPENDED, nullptr, working_directory_16, &startup_info.StartupInfo, &process_info) != 0;
 
-	mem_unreserve(command_line_buffer, total_bytes);
+	mem_release(command_line_buffer, total_bytes);
 
 	if (!success)
 		return false;

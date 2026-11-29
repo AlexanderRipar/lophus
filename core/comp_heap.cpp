@@ -67,45 +67,6 @@ static void comp_heap_add_to_freelist(CoreData* core, MutRange<byte> memory) noe
 	}
 }
 
-static bool comp_heap_ensure_commit(CoreData* core, u64 required) noexcept
-{
-	if (required <= core->heap.commit)
-		return true;
-
-	if (required > core->heap.reserve)
-		return false;
-
-	const u64 old_commit = core->heap.commit;
-
-	const u64 new_commit = (required + core->heap.commit_increment - 1) & ~(core->heap.commit_increment - 1);
-
-	ASSERT_OR_IGNORE(new_commit <= core->heap.reserve);
-
-	const u64 commit_difference = new_commit - old_commit;
-
-	if (!minos::mem_commit(core->heap.memory + old_commit, commit_difference))
-		return false;
-
-	const u64 old_bitmap_commit = old_commit / BYTES_PER_BITMAP_BYTE;
-
-	const u64 new_bitmap_commit = new_commit / BYTES_PER_BITMAP_BYTE;
-
-	ASSERT_OR_IGNORE(new_bitmap_commit != old_bitmap_commit);
-
-	if (!minos::mem_commit(reinterpret_cast<byte*>(core->heap.leak_bitmap) + old_bitmap_commit, new_bitmap_commit - old_bitmap_commit))
-		return false;
-
-	if (!minos::mem_commit(reinterpret_cast<byte*>(core->heap.begin_bitmap) + old_bitmap_commit, new_bitmap_commit - old_bitmap_commit))
-		return false;
-
-	if (!minos::mem_commit(reinterpret_cast<byte*>(core->heap.header_bitmap) + old_bitmap_commit, new_bitmap_commit - old_bitmap_commit))
-		return false;
-
-	core->heap.commit = new_commit;
-
-	return true;
-}
-
 static void comp_heap_mark_bitmap_bits(CoreData* core, u64* bitmap, MutRange<byte> memory) noexcept
 {
 	const u64 begin = (memory.begin() - core->heap.memory) / COMP_HEAP_MIN_ALLOCATION_SIZE;
@@ -173,7 +134,7 @@ static Maybe<void*> comp_heap_alloc_internal(CoreData* core, u64 size, u64 align
 
 	const u64 new_used = (aligned_begin + size + COMP_HEAP_ZERO_ADDRESS_MASK) & ~COMP_HEAP_ZERO_ADDRESS_MASK;
 
-	if (!comp_heap_ensure_commit(core, new_used))
+	if (core->heap.reserve < new_used)
 		return none<void*>();
 
 	core->heap.used = new_used;
@@ -227,15 +188,6 @@ static Maybe<CompHeapAllocationHeader*> comp_heap_find_header(CoreData* core, by
 
 
 
-static u64 calc_commit_increment(const Config* config, u64 page_size) noexcept
-{
-	const u64 min_size = page_size * BYTES_PER_BITMAP_BYTE;
-
-	return config->heap.commit_increment < min_size
-		? min_size
-		: next_pow2(config->heap.commit_increment);
-}
-
 static u64 calc_bitmap_reserve(u64 page_size, u64 heap_size) noexcept
 {
 	const u64 page_mask = page_size - 1;
@@ -243,11 +195,11 @@ static u64 calc_bitmap_reserve(u64 page_size, u64 heap_size) noexcept
 	return (heap_size / BYTES_PER_BITMAP_BYTE + page_mask) & ~page_mask;
 }
 
-static u64 calc_memory_reserve(const Config* config, u64 commit_increment) noexcept
+static u64 calc_memory_reserve(const Config* config, u64 page_size) noexcept
 {
-	const u64 commit_increment_mask = commit_increment - 1;
+	const u64 page_mask = page_size - 1;
 
-	return (config->heap.reserve + commit_increment_mask) & ~commit_increment_mask;
+	return (config->heap.reserve + page_mask) & ~page_mask;
 }
 
 
@@ -268,9 +220,7 @@ INTERNAL MemoryRequirements comp_heap_memory_requirements(const Config* config) 
 {
 	const u64 page_size = minos::page_bytes();
 
-	const u64 commit_increment = calc_commit_increment(config, page_size);
-
-	const u64 heap_size = calc_memory_reserve(config, commit_increment);
+	const u64 heap_size = calc_memory_reserve(config, page_size);
 
 	const u64 bitmap_size = calc_bitmap_reserve(page_size, heap_size);
 
@@ -288,9 +238,7 @@ INTERNAL void comp_heap_init(CoreData* core, MemoryAllocation allocation) noexce
 {
 	const u64 page_size = minos::page_bytes();
 
-	const u64 commit_increment = calc_commit_increment(core->config, page_size);
-
-	const u64 heap_size = calc_memory_reserve(core->config, commit_increment);
+	const u64 heap_size = calc_memory_reserve(core->config, page_size);
 
 	ASSERT_OR_IGNORE(allocation.ranges[0].count() == heap_size);
 
@@ -298,25 +246,9 @@ INTERNAL void comp_heap_init(CoreData* core, MemoryAllocation allocation) noexce
 
 	ASSERT_OR_IGNORE(allocation.ranges[1].count() == 4 * bitmap_size + page_size);
 
-	const u64 bitmap_commit = commit_increment / BYTES_PER_BITMAP_BYTE;
-
-	if (!minos::mem_commit(allocation.ranges[0].begin(), commit_increment))
-		panic("Could not commit % bytes of memory for compile-time heap (0x%[|X]).\n", commit_increment, minos::last_error());
-
-	if (!minos::mem_commit(allocation.ranges[1].begin(), bitmap_commit))
-		panic("Could not commit % bytes of memory for compile-time heap leak bitmap (0x%[|X]).\n", bitmap_commit, minos::last_error());
-
-	if (!minos::mem_commit(allocation.ranges[1].begin() + bitmap_size, bitmap_commit))
-		panic("Could not commit % bytes of memory for compile-time heap allocation begin bitmap (0x%[|X]).\n", bitmap_commit, minos::last_error());
-
-	if (!minos::mem_commit(allocation.ranges[1].begin() + 2 * bitmap_size, bitmap_commit))
-		panic("Could not commit % bytes of memory for compile-time heap header bitmap (0x%[|X]).\n", bitmap_commit, minos::last_error());
-
 	core->heap.memory = allocation.ranges[0].begin();
 	core->heap.used = COMP_HEAP_MIN_ALLOCATION_SIZE; // Reserve the slot as a pseudo-null value for indices.
-	core->heap.commit = commit_increment;
 	core->heap.reserve = heap_size;
-	core->heap.commit_increment = commit_increment;
 	core->heap.leak_bitmap = reinterpret_cast<u64*>(allocation.ranges[1].begin());
 	core->heap.begin_bitmap = reinterpret_cast<u64*>(allocation.ranges[1].begin() + bitmap_size);
 	core->heap.header_bitmap = reinterpret_cast<u64*>(allocation.ranges[1].begin() + 2 * bitmap_size);
@@ -438,15 +370,6 @@ INTERNAL void comp_heap_dealloc(CoreData* core, MutRange<byte> memory) noexcept
 
 INTERNAL void comp_heap_gc_begin(CoreData* core) noexcept
 {
-	const u64 page_mask = minos::page_bytes() - 1;
-
-	// Allocate one extra byte so that we can fit a trailing `0` bit to ease
-	// scanning of the bitmap.
-	const u64 gc_bitmap_commit = ((core->heap.used + BYTES_PER_BITMAP_BYTE - 1) / BYTES_PER_BITMAP_BYTE + 1 + page_mask) & ~page_mask;
-
-	if (!minos::mem_commit(core->heap.gc_bitmap, gc_bitmap_commit))
-		panic("Could not allocate % bytes for compile-time heap GC bitmap (0x%[|X]).\n", gc_bitmap_commit, minos::last_error());
-
 	// Insert a `1` sentinel bit right after the end of the gc bitmap. A `0`
 	// sentinel right after it is implied by the over-allocation by at least
 	// one byte.
@@ -523,7 +446,7 @@ INTERNAL void comp_heap_gc_end(CoreData* core) noexcept
 
 	u64 bit_index = 0;
 
-	u64 last_alive_index;
+	u64 last_alive_index = 0;
 
 	while (true)
 	{
@@ -533,10 +456,13 @@ INTERNAL void comp_heap_gc_end(CoreData* core) noexcept
 		while ((gc_bitmap[bit_index >> 6] & (static_cast<u64>(1) << (bit_index & 63))) != 0)
 			bit_index += 1;
 
-		last_alive_index = bit_index * COMP_HEAP_MIN_ALLOCATION_SIZE;
-
 		if (bit_index >= end_index)
 			break;
+
+		// Only break out of the loop after checking whether we have reached
+		// the end, since the last loop only sees a `1` sentinel bit which
+		// doesn't count as "alive" for our purposes.
+		last_alive_index = bit_index * COMP_HEAP_MIN_ALLOCATION_SIZE;
 
 		const u64 free_begin = bit_index * COMP_HEAP_MIN_ALLOCATION_SIZE;
 
@@ -557,24 +483,26 @@ INTERNAL void comp_heap_gc_end(CoreData* core) noexcept
 	}
 
 	// Shrink commit to fit last marked address.
+	const u64 new_aligned_limit = (last_alive_index + page_mask) & ~page_mask;
 
-	const u64 new_commit = (core->heap.commit + core->heap.commit_increment - 1) & ~(core->heap.commit_increment - 1);
+	const u64 old_aligned_limit = (core->heap.used + page_mask) & ~page_mask;
 
-	if (new_commit != core->heap.commit)
+	if (new_aligned_limit != old_aligned_limit)
 	{
-		const u64 commit_difference = core->heap.commit - new_commit;
+		ASSERT_OR_IGNORE(new_aligned_limit < old_aligned_limit);
 
-		minos::mem_decommit(core->heap.memory + new_commit, commit_difference);
+		const u64 limit_difference = old_aligned_limit - new_aligned_limit;
 
-		minos::mem_decommit(core->heap.leak_bitmap + new_commit / BYTES_PER_BITMAP_BYTE, commit_difference / BYTES_PER_BITMAP_BYTE);
+		minos::mem_reset(core->heap.memory + new_aligned_limit, limit_difference);
 
-		minos::mem_decommit(core->heap.begin_bitmap + new_commit / BYTES_PER_BITMAP_BYTE, commit_difference / BYTES_PER_BITMAP_BYTE);
+		minos::mem_reset(core->heap.leak_bitmap + new_aligned_limit / BYTES_PER_BITMAP_BYTE, limit_difference / BYTES_PER_BITMAP_BYTE);
+
+		minos::mem_reset(core->heap.begin_bitmap + new_aligned_limit / BYTES_PER_BITMAP_BYTE, limit_difference / BYTES_PER_BITMAP_BYTE);
 	}
 
-	core->heap.commit = new_commit;
 	core->heap.used = last_alive_index;
 
-	minos::mem_decommit(core->heap.gc_bitmap, gc_bitmap_commit);
+	minos::mem_reset(core->heap.gc_bitmap, gc_bitmap_commit);
 }
 
 INTERNAL bool comp_heap_next_leak(CoreData* core, Maybe<byte*> prev, MutRange<byte>* out_memory, TypeId* out_type_id) noexcept

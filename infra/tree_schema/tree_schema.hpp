@@ -9,13 +9,9 @@ struct TreeSchemaAllocator
 {
 	byte* curr;
 
-	byte* commit_end;
+	byte* end;
 
-	byte* reserve_end;
-
-	u32 commit_increment;
-
-	u32 reserve;
+	byte* begin;
 };
 
 
@@ -90,7 +86,7 @@ struct TreeSchemaTableIterator
 
 
 
-TreeSchemaAllocator ts_allocator_create(u32 reserve, u32 commit_increment) noexcept;
+TreeSchemaAllocator ts_allocator_create(u32 reserve) noexcept;
 
 void ts_allocator_release(TreeSchemaAllocator alloc) noexcept;
 

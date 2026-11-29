@@ -45,8 +45,6 @@ static constexpr u32 IDENTIFIER_LOOKUP_INITIAL_COMMIT_COUNT = static_cast<u32>(1
 
 static constexpr u64 IDENTIFIER_ENTRY_RESERVE = (static_cast<u64>(1) << 22) * alignof(IdentifierEntry);
 
-static constexpr u32 IDENTIFIER_ENTRY_COMMIT_INCREMENT_COUNT = (static_cast<u32>(1) << 18) * alignof(IdentifierEntry);
-
 
 
 bool IdentifierIterator::has_next() const noexcept
@@ -155,7 +153,7 @@ INTERNAL void identifier_pool_init(CoreData* core, MemoryAllocation allocation) 
 
 	core->identifiers.map.init(lookups_memory, IDENTIFIER_LOOKUP_INITIAL_COMMIT_COUNT, IdentifierAlloc{ core });
 
-	core->identifiers.entries.init(entries_memory, IDENTIFIER_ENTRY_COMMIT_INCREMENT_COUNT);
+	core->identifiers.entries.init(entries_memory);
 
 	(void) core->identifiers.entries.reserve(sizeof(IdentifierEntry));
 }

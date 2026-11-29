@@ -1187,7 +1187,7 @@ bool config_from_toml_file(Range<char8> filepath, PrintSinkHandle error_sink, Co
 {
 	*out_config = Config{};
 
-	TreeSchemaAllocator ts_alloc = ts_allocator_create(1 << 19, 1 << 12);
+	TreeSchemaAllocator ts_alloc = ts_allocator_create(1 << 19);
 
 	const Maybe<TreeSchemaTable*> opt_toml = parse_toml_file(filepath, error_sink, &ts_alloc);
 
@@ -1200,13 +1200,10 @@ bool config_from_toml_file(Range<char8> filepath, PrintSinkHandle error_sink, Co
 		return false;
 	}
 
-	ConfigAlloc* const alloc = static_cast<ConfigAlloc*>(minos::mem_reserve(sizeof(ConfigAlloc)));
+	ConfigAlloc* const alloc = static_cast<ConfigAlloc*>(minos::automem_reserve(sizeof(ConfigAlloc), sizeof(ConfigAlloc), minos::Access::Read | minos::Access::Write));
 
 	if (alloc == nullptr)
 		panic("Failed to reserve % bytes for config allocator (0x[|X]).\n", sizeof(ConfigAlloc), minos::last_error());
-
-	if (!minos::mem_commit(alloc, sizeof(ConfigAlloc)))
-		panic("Failed to commit % bytes for config allocator (0x[|X]).\n", sizeof(ConfigAlloc), minos::last_error());
 
 	TomlConfigMappingContext ctx;
 	ctx.filepath = filepath;
@@ -1248,13 +1245,10 @@ Config config_defaults() noexcept
 
 	PrintSink error_sink = print_make_sink(minos::standard_file_handle(minos::StdFileName::StdErr));
 
-	ConfigAlloc* const alloc = static_cast<ConfigAlloc*>(minos::mem_reserve(sizeof(ConfigAlloc)));
+	ConfigAlloc* const alloc = static_cast<ConfigAlloc*>(minos::automem_reserve(sizeof(ConfigAlloc), sizeof(ConfigAlloc), minos::Access::Read | minos::Access::Write));
 
 	if (alloc == nullptr)
 		panic("Failed to reserve % bytes for config allocator (0x[|X]).\n", sizeof(ConfigAlloc), minos::last_error());
-
-	if (!minos::mem_commit(alloc, sizeof(ConfigAlloc)))
-		panic("Failed to commit % bytes for config allocator (0x[|X]).\n", sizeof(ConfigAlloc), minos::last_error());
 
 	TomlConfigMappingContext ctx;
 	ctx.filepath = range::from_literal_string("<pseudo-file>");
