@@ -193,7 +193,10 @@ static AstNode* copy_postorder_to_preorder(CoreData* core, u32 src_root_index) n
 
 		const u8 src_data_qwords = curr_src_node->own_qwords;
 
-		memcpy(curr_dst_node, curr_src_node, src_data_qwords * sizeof(u64));
+		ASSERT_OR_IGNORE(src_data_qwords == 1 || src_data_qwords == 2);
+
+		curr_dst_node[0] = curr_src_node[0];
+		curr_dst_node[1] = curr_src_node[1];
 
 		*curr_dst_source = *curr_src_source;
 
