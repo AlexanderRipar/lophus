@@ -16,28 +16,14 @@ static s64 print_node_header(PrintSinkHandle sink, CoreData* core, const AstNode
 	{
 		const AstIdentifierData* const attach = attachment_of<AstIdentifierData>(node);
 
-		if (attach->identifier_id < IdentifierId::FirstNatural)
-		{
-			const s64 written = print_noflush(sink, " [_%] |", static_cast<u32>(attach->identifier_id));
+		const Range<char8> name = identifier_name_from_id(core, attach->identifier_id);
 
-			if (written < 0)
-				return -1;
+		s64 written = print_noflush(sink, " [% | ", name);
 
-			total_written += written;
-		}
-		else
-		{
-			const Range<char8> name = identifier_name_from_id(core, attach->identifier_id);
+		if (written < 0)
+			return -1;
 
-			const s64 written = print_noflush(sink, " [% | ", name);
-
-			if (written < 0)
-				return -1;
-
-			total_written += written;
-		}
-
-		s64 written;
+		total_written += written;
 
 		if (attach->binding.kind == NameBindingKind::INVALID) // For unresolved ASTs.
 			written = print_noflush(sink, "-]");
@@ -66,18 +52,9 @@ static s64 print_node_header(PrintSinkHandle sink, CoreData* core, const AstNode
 		else
 			identifier_id = attachment_of<AstImpliedMemberData>(node)->identifier_id;
 
-		s64 written;
+		const Range<char8> name = identifier_name_from_id(core, identifier_id);
 
-		if (identifier_id < IdentifierId::FirstNatural)
-		{
-			written = print_noflush(sink, " [_%]", static_cast<u32>(identifier_id));
-		}
-		else
-		{
-			const Range<char8> name = identifier_name_from_id(core, identifier_id);
-
-			written = print_noflush(sink, " [%]", name);
-		}
+		const s64 written = print_noflush(sink, " [%]", name);
 
 		if (written < 0)
 			return -1;

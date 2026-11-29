@@ -156,8 +156,6 @@ static s64 print_type_impl(PrintSinkHandle sink, CoreData* core, TypeId type_id,
 
 			const bool is_complete = next(&it, &member_info);
 
-			const IdentifierId member_name = type_member_name_by_rank(core, type_id, member_info.rank);
-
 			const s64 flags_written = print_noflush(sink, "\n%[< %] global=% pub=% mut=% eval=% ",
 				"", (indent + 1) * 2,
 				member_info.is_global,
@@ -181,18 +179,11 @@ static s64 print_type_impl(PrintSinkHandle sink, CoreData* core, TypeId type_id,
 				total_written += offset_written;
 			}
 
-			s64 name_written;
+			const IdentifierId name_id = type_member_name_by_rank(core, type_id, member_info.rank);
 
-			if (member_name < IdentifierId::FirstNatural)
-			{
-				name_written = print_noflush(sink, "name=\"_%\" :: ", static_cast<u32>(member_name));
-			}
-			else
-			{
-				const Range<char8> name = identifier_name_from_id(core, member_name);
+			const Range<char8> name = identifier_name_from_id(core, name_id);
 
-				name_written = print_noflush(sink, "name=\"%\" :: ", name);
-			}
+			const s64 name_written = print_noflush(sink, "name=\"%\" :: ", name);
 
 			if (name_written < 0)
 				return -1;

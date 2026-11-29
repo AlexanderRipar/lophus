@@ -216,7 +216,7 @@ INTERNAL void identifier_pool_cleanup(CoreData* core) noexcept
 
 INTERNAL IdentifierId id_from_identifier(CoreData* core, Range<char8> identifier) noexcept
 {
-	return static_cast<IdentifierId>(core->identifiers.map.id_from(identifier, strhash(reinterpret_cast<const byte*>(identifier.begin()), reinterpret_cast<const byte*>(identifier.end()))) + static_cast<u32>(IdentifierId::FirstNatural));
+	return static_cast<IdentifierId>(core->identifiers.map.id_from(identifier, strhash(reinterpret_cast<const byte*>(identifier.begin()), reinterpret_cast<const byte*>(identifier.end()))));
 }
 
 INTERNAL IdentifierId id_and_attachment_from_identifier(CoreData* core, Range<char8> identifier, u8* out_token) noexcept
@@ -225,7 +225,7 @@ INTERNAL IdentifierId id_and_attachment_from_identifier(CoreData* core, Range<ch
 
 	*out_token = entry->m_attachment;
 
-	return static_cast<IdentifierId>(core->identifiers.map.id_from(entry) + static_cast<u32>(IdentifierId::FirstNatural));
+	return static_cast<IdentifierId>(core->identifiers.map.id_from(entry));
 }
 
 INTERNAL void identifier_set_attachment(CoreData* core, Range<char8> identifier, u8 attachment) noexcept
@@ -241,9 +241,9 @@ INTERNAL void identifier_set_attachment(CoreData* core, Range<char8> identifier,
 
 INTERNAL Range<char8> identifier_name_from_id(const CoreData* core, IdentifierId id) noexcept
 {
-	ASSERT_OR_IGNORE(id >= IdentifierId::FirstNatural);
+	ASSERT_OR_IGNORE(id != IdentifierId::INVALID);
 
-	const IdentifierEntry* const entry = core->identifiers.map.value_from(static_cast<u32>(id) - static_cast<u32>(IdentifierId::FirstNatural));
+	const IdentifierEntry* const entry = core->identifiers.map.value_from(static_cast<u32>(id));
 
 	return Range<char8>{ entry->m_chars, entry->m_length };
 }
