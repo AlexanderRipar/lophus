@@ -10,6 +10,7 @@
 #include "../infra/container/id_map.hpp"
 
 #include <cstddef>
+#include <immintrin.h>
 
 struct alignas(8) IdentifierEntry
 {
@@ -35,7 +36,41 @@ struct alignas(8) IdentifierEntry
 
 	bool is_equal_to_key(Range<char8> key, u32 key_hash) const noexcept
 	{
-		return m_hash == key_hash && key.count() == m_length && memcmp(key.begin(), m_chars, m_length) == 0;
+		if (m_hash != key_hash || m_length != key.count())
+			return false;
+
+		const u64 count = key.count();
+
+		const u64 ymm_count = count & ~(sizeof(__m256i) - 1);
+
+		for (u64 i = 0; i != ymm_count; i += sizeof(__m256i))
+		{			
+			const __m256i own_bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(m_chars + i));
+
+			const __m256i key_bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(key.begin() + i));
+
+			const u32 equal_bits = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(own_bytes, key_bytes)));
+
+			if (equal_bits != UINT32_MAX)
+				return false;
+		}
+
+		const u64 remaining_count = count - ymm_count;
+
+		if (remaining_count == 0)
+			return true;
+
+		ASSERT_OR_IGNORE(remaining_count < 32);
+
+		const __m256i own_bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(m_chars + ymm_count));
+
+		const __m256i key_bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(key.begin() + ymm_count));
+
+		const u32 equal_bits = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(own_bytes, key_bytes)));
+
+		const u32 mask = UINT32_MAX >> (32 - remaining_count);
+
+		return (equal_bits & mask) == mask;
 	}
 };
 
@@ -116,7 +151,21 @@ IdentifierEntry* IdentifierAlloc::alloc(Range<char8> key, u32 key_hash) noexcept
 	result->m_hash = key_hash;
 	result->m_length = static_cast<u16>(key.count());
 	result->m_attachment = 0;
-	memcpy(result->m_chars, key.begin(), key.count());
+
+	// We are dealing with the last entry that has been inserted in the backing
+	// `ReservedVec` so far, so we can write past the end of our own allocation
+	// without overwriting anything.
+
+	const u64 count = key.count();
+
+	const u64 ymm_count = (count + sizeof(__m256i) - 1) & ~(sizeof(__m256i) - 1);
+
+	for (u64 i = 0; i != ymm_count; i += sizeof(__m256i))
+	{
+		const __m256i key_bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(key.begin() + i));
+
+		_mm256_storeu_si256(reinterpret_cast<__m256i*>(result->m_chars + i), key_bytes);
+	}
 
 	return result;
 }
