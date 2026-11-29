@@ -5,7 +5,7 @@
 #include "../infra/minos/minos.hpp"
 #include "../core/core.hpp"
 
-static s64 print_node_header(PrintSinkHandle sink, CoreData* core, const AstNode* node, s32 depth) noexcept
+static s64 print_node_header(PrintSinkHandle sink, CoreData* core, const AstNode* node, s32 depth, bool is_resolved) noexcept
 {
 	s64 total_written = print_noflush(sink, "%[< %]%", "", (depth + 1) * 2, tag_name(node->tag));
 
@@ -16,7 +16,22 @@ static s64 print_node_header(PrintSinkHandle sink, CoreData* core, const AstNode
 	{
 		const AstIdentifierData* const attach = attachment_of<AstIdentifierData>(node);
 
-		const Range<char8> name = identifier_name_from_id(core, attach->identifier_id);
+		IdentifierId identifier_id;
+
+		if (is_resolved)
+		{
+			AstNode* const definition = ast_node_from_id(core, attach->definition_id);
+
+			AstDefinitionData* const definition_attach = attachment_of<AstDefinitionData>(definition);
+
+			identifier_id = definition_attach->identifier_id;
+		}
+		else
+		{
+			identifier_id = attach->identifier_id;
+		}
+
+		const Range<char8> name = identifier_name_from_id(core, identifier_id);
 
 		s64 written = print_noflush(sink, " [% | ", name);
 
@@ -25,10 +40,12 @@ static s64 print_node_header(PrintSinkHandle sink, CoreData* core, const AstNode
 
 		total_written += written;
 
-		if (attach->binding.kind == NameBindingKind::INVALID) // For unresolved ASTs.
+		ASSERT_OR_IGNORE(is_resolved == (attach->binding.kind != NameBindingKind::INVALID));
+
+		if (!is_resolved)
 			written = print_noflush(sink, "-]");
 		else if (attach->binding.kind == NameBindingKind::Global)
-			written = print_noflush(sink, "g%@%]", attach->binding.global.rank, static_cast<u32>(attach->binding.global.file_id));
+			written = print_noflush(sink, "g%]", attach->binding.global.rank);
 		else if (attach->binding.kind == NameBindingKind::Scoped)
 			written = print_noflush(sink, "s%@%]", attach->binding.scoped.rank, attach->binding.scoped.out);
 		else if (attach->binding.kind == NameBindingKind::Closed)
@@ -86,7 +103,7 @@ static s64 print_node_header(PrintSinkHandle sink, CoreData* core, const AstNode
 	return total_written;
 }
 
-INTERNAL s64 diag::print_ast(PrintSinkHandle unbuffered_sink, CoreData* core, AstNode* root) noexcept
+INTERNAL s64 diag::print_ast(PrintSinkHandle unbuffered_sink, CoreData* core, AstNode* root, bool is_resolved) noexcept
 {
 	char8 buffer[16384];
 	PrintSink buffered_sink = print_make_buffered_sink(unbuffered_sink, MutRange{ buffer });
@@ -95,7 +112,7 @@ INTERNAL s64 diag::print_ast(PrintSinkHandle unbuffered_sink, CoreData* core, As
 
 	s32 prev_depth = -1;
 
-	s64 total_written = print_node_header(&buffered_sink, core, root, -1);
+	s64 total_written = print_node_header(&buffered_sink, core, root, -1, is_resolved);
 
 	if (total_written < 0)
 		return -1;
@@ -118,7 +135,7 @@ INTERNAL s64 diag::print_ast(PrintSinkHandle unbuffered_sink, CoreData* core, As
 
 		prev_depth = result.depth;
 
-		const s64 written = print_node_header(&buffered_sink, core, result.node, result.depth);
+		const s64 written = print_node_header(&buffered_sink, core, result.node, result.depth, is_resolved);
 
 		if (written < 0)
 			return -1;

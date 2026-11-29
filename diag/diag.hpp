@@ -10,7 +10,7 @@
 
 namespace diag
 {
-	INTERNAL s64 print_ast(PrintSinkHandle sink, CoreData* core, AstNode* root) noexcept;
+	INTERNAL s64 print_ast(PrintSinkHandle sink, CoreData* core, AstNode* root, bool is_resolved) noexcept;
 
 	INTERNAL s64 print_type(PrintSinkHandle sink, CoreData* core, TypeId type_id) noexcept;
 

@@ -338,7 +338,7 @@ static void log_resolved_ast(CoreData* core, AstNode* ast) noexcept
 	if (is_none(sink))
 		return;
 
-	if (diag::print_ast(get(sink), core, ast) < 0)
+	if (diag::print_ast(get(sink), core, ast, true) < 0)
 		panic("Failed to print imported resolved AST.");
 }
 
@@ -349,7 +349,7 @@ static void log_unresolved_ast(CoreData* core, AstNode* ast) noexcept
 	if (is_none(sink))
 		return;
 
-	if (diag::print_ast(get(sink), core, ast) < 0)
+	if (diag::print_ast(get(sink), core, ast, false) < 0)
 		panic("Failed to print imported resolved AST.");
 }
 
@@ -443,8 +443,6 @@ static bool import_file_or_prelude(CoreData* core, Range<char8> path, bool is_pr
 
 	const TypeId file_type = type_create_file_composite(core, static_cast<u16>(root_data->member_count), root_source);
 
-	const SourceFileId source_file = id_from_source_file(core, read.source_file);
-
 	read.source_file->ast = id_from_ast_node(core, ast);
 	read.source_file->type = file_type;
 
@@ -455,7 +453,7 @@ static bool import_file_or_prelude(CoreData* core, Range<char8> path, bool is_pr
 
 	if (is_prelude)
 	{
-		if (!set_prelude_scope(core, ast, source_file))
+		if (!set_prelude_scope(core, ast))
 		{
 			read.source_file->has_error = true;
 
@@ -464,7 +462,7 @@ static bool import_file_or_prelude(CoreData* core, Range<char8> path, bool is_pr
 	}
 	else
 	{
-		if (!resolve_names(core, ast, source_file))
+		if (!resolve_names(core, ast))
 		{
 			read.source_file->has_error = true;
 

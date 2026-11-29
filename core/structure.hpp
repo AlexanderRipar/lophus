@@ -89,11 +89,9 @@ struct LexicalAnalyser
 {
 	s32 scopes_top;
 
-	SourceFileId active_file_id;
-
 	bool has_error;
 
-	SourceFileId prelude_file_id;
+	u16 prelude_definition_count;
 
 	ScopeMap* scopes[MAX_AST_DEPTH];
 
