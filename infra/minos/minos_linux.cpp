@@ -1093,9 +1093,6 @@ void minos::mem_reset(void* begin, u64 size) noexcept
 
 	if (madvise(aligned_begin, aligned_size, MADV_DONTNEED))
 		panic("madvise(MADV_DONTNEED) failed (0x%[|X] - %)\n", last_error(), strerror(last_error()));
-
-	if (mprotect(aligned_begin, aligned_size, PROT_NONE) != 0)
-		panic("mprotect(PROT_NONE) failed (0x%[|X] - %)\n", last_error(), strerror(last_error()));
 }
 
 void minos::mem_prepare_os_write([[maybe_unused]] void* begin, [[maybe_unused]] u64 size) noexcept
