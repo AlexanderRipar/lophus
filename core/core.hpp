@@ -44,9 +44,9 @@ enum class NameBindingKind : u8
 	TraitArgument,
 };
 
-union alignas(8) NameBinding
+union NameBinding
 {
-	u64 unused_ = 0;
+	u32 unused_ = 0;
 
 	#if COMPILER_GCC
 		#pragma GCC diagnostic push
@@ -71,8 +71,6 @@ union alignas(8) NameBinding
 		NameBindingKind kind_;
 
 		u16 rank;
-
-		SourceFileId file_id;
 	} global;
 
 	struct
@@ -88,7 +86,6 @@ union alignas(8) NameBinding
 
 		u8 rank;
 	} trait_argument;
-	
 };
 
 struct Code2Block;
@@ -404,18 +401,6 @@ enum class IdentifierId : u32
 	// Used to indicate that there is no identifier associated with a
 	// construct. No valid identifier will ever map to this `IdentifierId`.
 	INVALID = 0,
-
-	// Reserved value used synthetic definitions created during lowering of
-	// set-operations to load-operate-set.
-	FirstSynth = 1,
-
-	// First reserved value used for synthetic definitions created during
-	// lifting of values to locations. This pass reserves all identifiers in
-	// the range [SecondSynth, FirstNatural).
-	SecondSynth = 2,
-
-	// First value used for user-defined identifiers.
-	FirstNatural = 65536,
 };
 
 // Returns the unique `IdentifierId` that corresponds to the given `identifier`
@@ -1236,16 +1221,23 @@ struct alignas(8) AstIdentifierData
 	// Tag used for sanity checks in debug builds.
 	static constexpr AstTag TAG = AstTag::Identifier;
 
-	// `IdentifierId` of the identifier represented by this node.
-	IdentifierId identifier_id;
+	union
+	{
+		// `IdentifierId` of the identifier represented by this node. This is
+		// only valid until the ast has been resolved by `resolve_names` or
+		// `set_prelude_scope`. To access the `IdentifierId` after this point,
+		// indirect through `definition_id` and use the `IdentifierId` found
+		// there.
+		IdentifierId identifier_id;
 
-	// Id of the node referenced by the identifier. This will always be the id
-	// of a node with `AstTag::Definition`.
-	AstNodeId definition_id;
+		// Id of the node referenced by the identifier. This will always be the id
+		// of a node with `AstTag::Definition`.
+		AstNodeId definition_id;
+	};
 
 	// Location of the definition this identifier is referring to, relative
 	// to the identifier's position in the source code.
-	// This is set by `resolve_names`.
+	// This is set by `resolve_names` or `set_prelude_scope`.
 	NameBinding binding;
 };
 
@@ -2128,9 +2120,9 @@ Maybe<CompileError> compile_error_from_name(Range<char8> name) noexcept;
 
 struct LexicalAnalyser;
 
-INTERNAL bool set_prelude_scope(CoreData* core, AstNode* prelude, SourceFileId file_id) noexcept;
+INTERNAL bool set_prelude_scope(CoreData* core, AstNode* prelude) noexcept;
 
-INTERNAL bool resolve_names(CoreData* core, AstNode* root, SourceFileId file_id) noexcept;
+INTERNAL bool resolve_names(CoreData* core, AstNode* root) noexcept;
 
 
 

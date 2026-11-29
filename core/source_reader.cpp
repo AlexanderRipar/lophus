@@ -315,31 +315,22 @@ static SourceFile* source_file_from_source_id(CoreData* core, SourceId source_id
 
 
 
-static Range<char8> read_source_file_content(CoreData* core, SourceFile* source_file) noexcept
+static Range<char8> read_source_file_content(CoreData* core, SourceFile* source_file, u64 file_bytes) noexcept
 {
 	const SourceFileId source_file_id = id_from_source_file(core, source_file);
 
 	if (source_file_id == core->reader.buffer_source_file_id)
 		return Range{ core->reader.buffer_begin, core->reader.buffer_used };
 
-	minos::FileInfo fileinfo;
-
-	if (!minos::file_get_info(get(source_file->file), &fileinfo))
-	{
-		const Range<char8> filepath = source_file_path(core, source_file);
-
-		panic("Could not get info on source file `%`. (0x%[|X])\n", filepath, minos::last_error());
-	}
-
 	// Add 31 bytes onto the buffer's end so we can load into a 256-bit
 	// register at any point inside of it without worrying about segfaulting.
-	const u64 buffer_size = fileinfo.bytes + 31;
+	const u64 buffer_size = file_bytes + 31;
 
 	if (buffer_size > core->reader.buffer_reserve)
 	{
 		const Range<char8> filepath = source_file_path(core, source_file);
 
-		panic("The size of the source file `%` (% bytes) is larger than the configured maximum of % bytes.\n", fileinfo.bytes, filepath, core->reader.buffer_reserve - 31);
+		panic("The size of the source file `%` (% bytes) is larger than the configured maximum of % bytes.\n", file_bytes, filepath, core->reader.buffer_reserve - 31);
 	}
 	else if (buffer_size > core->reader.buffer_used)
 	{
@@ -354,25 +345,25 @@ static Range<char8> read_source_file_content(CoreData* core, SourceFile* source_
 
 	u32 bytes_read;
 
-	if (!minos::file_read(get(source_file->file), MutRange{ core->reader.buffer_begin, fileinfo.bytes }.as_mut_byte_range(), 0, &bytes_read))
+	if (!minos::file_read(get(source_file->file), MutRange{ core->reader.buffer_begin, file_bytes }.as_mut_byte_range(), 0, &bytes_read))
 	{
 		const Range<char8> filepath = source_file_path(core, source_file);
 
 		panic("Could not read source file `%`. (0x%[|X])\n", filepath, minos::last_error());
 	}
 
-	if (bytes_read != fileinfo.bytes)
+	if (bytes_read != file_bytes)
 	{
 		const Range<char8> filepath = source_file_path(core, source_file);
 
-		panic("Could only read % out of % bytes from source file `%`. (0x%[|X])\n", bytes_read, fileinfo.bytes, filepath, minos::last_error());
+		panic("Could only read % out of % bytes from source file `%`. (0x%[|X])\n", bytes_read, file_bytes, filepath, minos::last_error());
 	}
 
 	// Null terminate the buffer we just read in for quick scanning.
-	core->reader.buffer_begin[fileinfo.bytes] = '\0';
+	core->reader.buffer_begin[file_bytes] = '\0';
 
 	// The file size includes the null terminator.
-	const u32 buffer_used = static_cast<u32>(fileinfo.bytes + 1);
+	const u32 buffer_used = static_cast<u32>(file_bytes + 1);
 
 	core->reader.buffer_used = buffer_used;
 
@@ -434,7 +425,12 @@ static SourceLocation source_location_from_source_file_and_source_id(CoreData* c
 {
 	Range<char8> filepath = source_file_path(core, source_file);
 
-	const Range<char8> content = read_source_file_content(core, source_file);
+	minos::FileInfo fileinfo;
+
+	if (!minos::file_get_info(get(source_file->file), &fileinfo))
+		panic("Could not get info on source file `%`. (0x%[|X])\n", filepath, minos::last_error());
+	
+	const Range<char8> content = read_source_file_content(core, source_file, fileinfo.bytes);
 
 	const u32 offset = static_cast<u32>(source_id) - static_cast<u32>(source_file->source_id_base);
 
@@ -581,7 +577,7 @@ INTERNAL SourceFileRead read_source_file(CoreData* core, Range<char8> filepath) 
 
 	core->reader.source_file_count += 1;
 
-	const Range<char8> content = read_source_file_content(core, &id_entry->data);
+	const Range<char8> content = read_source_file_content(core, &id_entry->data, fileinfo.bytes);
 
 	return SourceFileRead{ &id_entry->data, content };
 }

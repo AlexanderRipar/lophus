@@ -821,16 +821,13 @@ static void resolve_names_rec(CoreData* core, AstNode* node, bool do_pop, bool c
 					// Global takes precedence over closed-over variables, as
 					// globals are never closed over.
 
-					// The global's file index can be either the prelude index
-					// (in case `i` is 0) or the file index of the file that is
-					// currently being analysed.
-					const SourceFileId file_id = i == 0
-						? core->lex.prelude_file_id
-						: core->lex.active_file_id;
+					u16 rank = scope_entry->rank;
+
+					if (i != 0)
+						rank += core->lex.prelude_definition_count;
 
 					binding->global.kind_ = NameBindingKind::Global;
-					binding->global.file_id = file_id;
-					binding->global.rank = scope_entry->rank;
+					binding->global.rank = rank;
 				}
 				else if (scope->kind == ScopeMapKind::TraitSignature)
 				{
@@ -1111,10 +1108,8 @@ static void resolve_names_rec(CoreData* core, AstNode* node, bool do_pop, bool c
 	}
 }
 
-static void resolve_names_root(CoreData* core, AstNode* root, SourceFileId file_id) noexcept
+static void resolve_names_root(CoreData* core, AstNode* root) noexcept
 {
-	core->lex.active_file_id = file_id;
-
 	ScopeMap* scope = scope_map_alloc(core, ScopeMapKind::Global);
 
 	u16 rank = 0;
@@ -1207,7 +1202,7 @@ INTERNAL void lexical_analyser_cleanup(CoreData* core) noexcept
 
 
 
-INTERNAL bool set_prelude_scope(CoreData* core, AstNode* prelude, SourceFileId file_id) noexcept
+INTERNAL bool set_prelude_scope(CoreData* core, AstNode* prelude) noexcept
 {
 	ASSERT_OR_IGNORE(core->lex.scopes_top == -1);
 
@@ -1215,9 +1210,7 @@ INTERNAL bool set_prelude_scope(CoreData* core, AstNode* prelude, SourceFileId f
 
 	const u64 mark = temp_stack_mark(core);
 
-	core->lex.prelude_file_id = file_id;
-
-	resolve_names_root(core, prelude, file_id);
+	resolve_names_root(core, prelude);
 
 	ASSERT_OR_IGNORE(core->lex.scopes_top == 0);
 
@@ -1234,12 +1227,14 @@ INTERNAL bool set_prelude_scope(CoreData* core, AstNode* prelude, SourceFileId f
 
 	core->lex.scopes[0] = static_cast<ScopeMap*>(get(allocation));
 
+	core->lex.prelude_definition_count = prelude_scope->used;
+
 	temp_stack_release(core, mark);
 
 	return !core->lex.has_error;
 }
 
-INTERNAL bool resolve_names(CoreData* core, AstNode* root, SourceFileId file_id) noexcept
+INTERNAL bool resolve_names(CoreData* core, AstNode* root) noexcept
 {
 	ASSERT_OR_IGNORE(core->lex.scopes_top == 0);
 
@@ -1247,7 +1242,7 @@ INTERNAL bool resolve_names(CoreData* core, AstNode* root, SourceFileId file_id)
 
 	const u64 mark = temp_stack_mark(core);
 
-	resolve_names_root(core, root, file_id);
+	resolve_names_root(core, root);
 
 	pop_scope(core);
 
