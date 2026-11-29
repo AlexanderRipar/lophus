@@ -151,7 +151,21 @@ IdentifierEntry* IdentifierAlloc::alloc(Range<char8> key, u32 key_hash) noexcept
 	result->m_hash = key_hash;
 	result->m_length = static_cast<u16>(key.count());
 	result->m_attachment = 0;
-	memcpy(result->m_chars, key.begin(), key.count());
+
+	// We are dealing with the last entry that has been inserted in the backing
+	// `ReservedVec` so far, so we can write past the end of our own allocation
+	// without overwriting anything.
+
+	const u64 count = key.count();
+
+	const u64 ymm_count = (count + sizeof(__m256i) - 1) & ~(sizeof(__m256i) - 1);
+
+	for (u64 i = 0; i != ymm_count; i += sizeof(__m256i))
+	{
+		const __m256i key_bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(key.begin() + i));
+
+		_mm256_storeu_si256(reinterpret_cast<__m256i*>(result->m_chars + i), key_bytes);
+	}
 
 	return result;
 }
