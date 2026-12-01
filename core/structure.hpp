@@ -102,62 +102,31 @@ struct LexicalAnalyser
 
 enum class Token : u8;
 
-struct Lexeme
-{
-	Token token;
-
-	SourceId source_id;
-
-	union
-	{
-		CompIntegerValue integer_value;
-
-		CompFloatValue float_value;
-
-		u32 char_value;
-
-		IdentifierId identifier_id;
-
-		Builtin builtin;
-
-		struct
-		{
-			CoreId value_begin;
-
-			u32 value_size;
-		} string;
-	};
-
-	Lexeme() noexcept = default;
-
-	Lexeme(Token token) noexcept : token{ token } {}
-};
-
 #ifdef COMPILER_MSVC
 	#pragma warning(push)
 	#pragma warning(disable : 4324) // structure was padded due to alignment specifier
 #endif
 struct Parser
 {
-	const char8* curr;
-
 	const char8* begin;
 
 	const char8* end;
 
-	Lexeme peek;
+	u32* curr_token;
+
+	const char8* prev_token_end;
 
 	u32 source_id_base;
 
 	bool is_std;
 
-	TypeId u8_type_id;
-
 	bool has_errors;
 
 	bool suppress_errors;
 
-	jmp_buf error_jump_buffer;
+	ReservedVec<u32> tokens;
+
+	void* error_jump_buffer;
 };
 #ifdef COMPILER_MSVC
 	#pragma warning(pop)

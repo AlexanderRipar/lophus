@@ -361,6 +361,7 @@ static Range<char8> read_source_file_content(CoreData* core, SourceFile* source_
 
 	// Null terminate the buffer we just read in for quick scanning.
 	core->reader.buffer_begin[file_bytes] = '\0';
+	core->reader.buffer_begin[file_bytes + 1] = '\0';
 
 	// The file size includes the null terminator.
 	const u32 buffer_used = static_cast<u32>(file_bytes + 1);
