@@ -108,29 +108,10 @@ struct Lexeme
 
 	SourceId source_id;
 
-	union
-	{
-		CompIntegerValue integer_value;
-
-		CompFloatValue float_value;
-
-		u32 char_value;
-
-		IdentifierId identifier_id;
-
-		Builtin builtin;
-
-		struct
-		{
-			CoreId value_begin;
-
-			u32 value_size;
-		} string;
-	};
-
 	Lexeme() noexcept = default;
 
-	Lexeme(Token token) noexcept : token{ token } {}
+	//Lexeme(Token token) noexcept : token{ token } {}
+	Lexeme(Token token, SourceId source_id) noexcept : token{ token }, source_id{ source_id } {}
 };
 
 enum class LexerTokenKind : u8 {
