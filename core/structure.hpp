@@ -106,12 +106,9 @@ struct Lexeme
 {
 	Token token;
 
-	SourceId source_id;
+	u32 start;
 
-	Lexeme() noexcept = default;
-
-	//Lexeme(Token token) noexcept : token{ token } {}
-	Lexeme(Token token, SourceId source_id) noexcept : token{ token }, source_id{ source_id } {}
+	u32 end; // range is inclusive
 };
 
 enum class LexerTokenKind : u8 {
@@ -194,14 +191,6 @@ enum class LexerTokenKind : u8 {
 	END_OF_SOURCE,
 };
 
-struct LexerToken {
-	u32 start;
-	u16 size;
-
-	Token token;
-};
-
-static_assert(sizeof(LexerToken) == 8);
 
 #ifdef COMPILER_MSVC
 	#pragma warning(push)
@@ -228,6 +217,8 @@ struct Parser
 	u32 current_start_pos;
 
 	u32 current_end_pos;
+
+	u32 token_bitmap_size;
 
 	u32 source_id_base;
 
