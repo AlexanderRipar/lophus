@@ -1021,7 +1021,7 @@ static const char8* scan_char_or_string_token(CoreData* core, const char8* curr,
 	return push_token(core, curr, prev_token_end, token_begin, delimiter == '\'' ? Token::LitChar : Token::LitString);
 }
 
-static const char8* tokenize_single(CoreData* core, const char8* curr, const char8* prev_token_end) noexcept
+LOPHUS_FORCEINLINE static const char8* tokenize_single(CoreData* core, const char8* curr, const char8* prev_token_end) noexcept
 {
 	const char8 first = curr[0];
 	const char8 second = curr[1];
