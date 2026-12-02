@@ -7,6 +7,7 @@ bool perform_debugbreak_helper() noexcept;
 	#define COMPILER_CLANG 1
 	#define COMPILER_NAME "clang"
 	#define NORETURN [[noreturn]]
+	#define LOPHUS_FORCEINLINE __attribute__ ((always_inline)) inline
 	#define DEBUGBREAK do { if (perform_debugbreak_helper()) __builtin_debugtrap(); } while (false)
 	#if !__has_builtin(__builtin_debugtrap)
 		#error("Required __builtin_debugtrap not supported by used clang version")
@@ -16,12 +17,14 @@ bool perform_debugbreak_helper() noexcept;
 	#define COMPILER_GCC 1
 	#define COMPILER_NAME "gcc"
 	#define NORETURN __attribute__ ((noreturn))
+	#define LOPHUS_FORCEINLINE __attribute__ ((always_inline)) inline
 	#define DEBUGBREAK do { if (perform_debugbreak_helper()) raise(SIGTRAP); } while (false)
 #elif defined(_MSC_VER) && !defined(__INTEL_COMPILER)
 	#include <intrin.h>
 	#define COMPILER_MSVC 1
 	#define COMPILER_NAME "msvc"
 	#define NORETURN __declspec(noreturn)
+	#define LOPHUS_FORCEINLINE __forceinline
 	#define DEBUGBREAK do { if (perform_debugbreak_helper()) __debugbreak(); } while (false)
 #else
 	#error("Unsupported compiler")
